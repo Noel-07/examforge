@@ -1,0 +1,912 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ExamForge AI — Academic Preparation Platform</title>
+    <link rel="stylesheet" href="css/style.css?v=8.1">
+    <script src="js/app.js?v=8.1" defer></script>
+</head>
+<body>
+    <div class="app-shell">
+        <!-- Sidebar Navigation -->
+        <aside class="sidebar" aria-label="Primary Navigation">
+            <div class="brand">
+                <div class="brand-mark" aria-hidden="true">EF</div>
+                <div class="brand-text">
+                    <span class="brand-name">ExamForge AI</span>
+                    <span class="brand-tag">Academic Platform</span>
+                </div>
+            </div>
+
+            <nav class="nav-menu">
+                <a href="#overview" class="nav-link is-active" data-section="overview">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    Overview
+                </a>
+                <a href="#pdf-upload" class="nav-link" data-section="pdf-upload">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    PDF Extraction
+                </a>
+                <a href="#question-preview" class="nav-link" data-section="question-preview">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    Examination
+                </a>
+                <a href="#analytics-section" class="nav-link" data-section="analytics-section">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    Analytics &amp; History
+                </a>
+                <a href="#system-status" class="nav-link" data-section="system-status">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    System Status
+                </a>
+                <a href="#roadmap" class="nav-link" data-section="roadmap">
+                    <span class="nav-dot" aria-hidden="true"></span>
+                    Planned Modules
+                </a>
+            </nav>
+
+            <div class="sidebar-footer">
+                <p class="milestone-label">Current Milestone</p>
+                <p class="milestone-value">Stage 6: Persistence &amp; Analytics</p>
+            </div>
+        </aside>
+
+        <!-- Main Workspace -->
+        <div class="workspace">
+            <header class="topbar">
+                <div class="topbar-title">
+                    <span class="breadcrumb">Workspace / Overview</span>
+                </div>
+                <div class="status-pill" id="header-status-pill" role="status" aria-live="polite">
+                    <span class="status-indicator" id="header-status-dot"></span>
+                    <span id="header-status-text">Checking backend...</span>
+                </div>
+            </header>
+
+            <main class="main-content">
+                <!-- Hero Banner -->
+                <section class="hero-card" id="overview">
+                    <div class="hero-content">
+                        <span class="badge badge-primary">Stage 6 · Persistence &amp; Analytics</span>
+                        <h1 class="hero-title">ExamForge AI</h1>
+                        <p class="hero-description">
+                            Your intelligent companion for smarter exam preparation.
+                        </p>
+                        <div class="hero-actions">
+                            <button type="button" class="btn btn-primary" id="get-started-btn">
+                                Get Started
+                            </button>
+                            <button type="button" class="btn btn-secondary" id="check-health-btn">
+                                Verify Backend Health
+                            </button>
+                        </div>
+                        <div class="hero-health-status" id="hero-health-status" hidden role="status" aria-live="polite">
+                            <span class="status-indicator" id="hero-health-dot" aria-hidden="true"></span>
+                            <span id="hero-health-text"></span>
+                        </div>
+                    </div>
+
+                    <div class="hero-metrics" aria-label="Platform summary">
+                        <div class="metric-item">
+                            <span class="metric-label">Active Endpoints</span>
+                            <code class="metric-value">/api/exams/* · /api/analytics · /api/upload</code>
+                        </div>
+                        <div class="metric-item">
+                            <span class="metric-label">Architecture</span>
+                            <span class="metric-value">FastAPI + Vanilla Web</span>
+                        </div>
+                        <div class="metric-item">
+                            <span class="metric-label">Environment</span>
+                            <span class="metric-value" id="hero-env-status">Connecting...</span>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Onboarding Panel (revealed/focused by Get Started) -->
+                <section class="onboarding-panel" id="onboarding-panel" hidden>
+                    <div class="panel-header">
+                        <div>
+                            <h2 class="section-title">Stage 2 Workspace Ready</h2>
+                            <p class="section-subtitle">
+                                Upload a PDF lecture note or syllabus below to extract its readable text.
+                            </p>
+                        </div>
+                        <button type="button" class="btn-close" id="close-onboarding-btn" aria-label="Dismiss panel">
+                            &times;
+                        </button>
+                    </div>
+                    <ol class="checklist">
+                        <li>
+                            <strong>PDF Upload &amp; Extraction:</strong> Select or drop a PDF (up to 10 MB) to extract text via PyMuPDF.
+                        </li>
+                        <li>
+                            <strong>Health Endpoint:</strong> Live diagnostic JSON available at <code>/api/health</code>.
+                        </li>
+                        <li>
+                            <strong>Next Stages:</strong> AI question generation and analytics will build on extracted text in future stages.
+                        </li>
+                    </ol>
+                </section>
+
+                <!-- PDF Upload & Extraction Section -->
+                <section class="upload-section" id="pdf-upload">
+                    <article class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">PDF Study Material Upload</h2>
+                                <p class="card-subtitle">
+                                    Upload lecture notes, textbooks, or syllabi (PDF only, max 10 MB)
+                                </p>
+                            </div>
+                            <span class="badge badge-primary">Stage 2 Active</span>
+                        </div>
+
+                        <div
+                            class="drop-zone"
+                            id="drop-zone"
+                            tabindex="0"
+                            role="button"
+                            aria-label="Select or drag and drop a PDF file"
+                        >
+                            <input
+                                type="file"
+                                id="pdf-file-input"
+                                accept=".pdf,application/pdf"
+                                hidden
+                            >
+                            <div class="drop-zone-icon" aria-hidden="true">PDF</div>
+                            <p class="drop-zone-title">
+                                Drag and drop your PDF here, or <span class="drop-zone-link">browse your device</span>
+                            </p>
+                            <p class="drop-zone-hint">Accepted format: .pdf · Maximum file size: 10 MB</p>
+                        </div>
+
+                        <div class="selected-file-bar" id="selected-file-bar" hidden>
+                            <div class="selected-file-meta">
+                                <span class="selected-file-name" id="selected-file-name"></span>
+                                <span class="selected-file-size" id="selected-file-size"></span>
+                            </div>
+                            <button type="button" class="btn-text" id="clear-file-btn">Remove</button>
+                        </div>
+
+                        <div class="upload-actions">
+                            <button type="button" class="btn btn-primary" id="upload-btn" disabled>
+                                Upload &amp; Extract Text
+                            </button>
+                        </div>
+
+                        <div class="upload-progress" id="upload-progress" hidden role="status" aria-live="polite">
+                            <span class="spinner" aria-hidden="true"></span>
+                            <span id="upload-progress-text">Uploading PDF and extracting text...</span>
+                        </div>
+
+                        <div class="upload-status" id="upload-status" hidden role="status" aria-live="polite"></div>
+                    </article>
+
+                    <!-- Extraction Results Preview -->
+                    <article class="card results-card" id="extraction-results" hidden>
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Extracted Text Preview</h2>
+                                <p class="card-subtitle" id="results-subtitle">Document extraction summary</p>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" id="copy-text-btn">
+                                Copy Text
+                            </button>
+                        </div>
+
+                        <div class="results-stats">
+                            <div class="stat-box">
+                                <span class="stat-label">Filename</span>
+                                <span class="stat-value" id="result-filename">—</span>
+                            </div>
+                            <div class="stat-box">
+                                <span class="stat-label">Total Pages</span>
+                                <span class="stat-value" id="result-pages">—</span>
+                            </div>
+                            <div class="stat-box">
+                                <span class="stat-label">Extracted Characters</span>
+                                <span class="stat-value" id="result-chars">—</span>
+                            </div>
+                        </div>
+
+                        <pre class="text-preview" id="extracted-text-preview"></pre>
+                    </article>
+                </section>
+
+                <!-- Examination Interface Section (Stages 4–7) -->
+                <section class="question-section" id="question-preview">
+                    <article class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Examination Workspace</h2>
+                                <p class="card-subtitle">
+                                    Configure and take a timed multiple-choice examination using Demo Mode or Gemini AI from your uploaded PDF
+                                </p>
+                            </div>
+                            <span class="badge badge-demo" id="exam-mode-badge">DEMO MODE</span>
+                        </div>
+
+                        <div class="demo-notice" id="exam-mode-notice" role="note">
+                            <strong>DEMO MODE:</strong> Examination questions are loaded from the built-in demo question bank. They are <strong>not</strong> generated from your uploaded PDF.
+                        </div>
+
+                        <!-- 1. Exam Setup Panel -->
+                        <div class="exam-setup" id="exam-setup-panel">
+                            <div class="mode-selector-block" role="radiogroup" aria-label="Examination Generation Mode">
+                                <span class="control-label">Examination Mode</span>
+                                <div class="mode-selector-grid">
+                                    <label class="mode-card is-selected" id="mode-card-demo" for="exam-mode-demo">
+                                        <input
+                                            type="radio"
+                                            id="exam-mode-demo"
+                                            name="exam-provider-mode"
+                                            value="demo"
+                                            class="mode-radio"
+                                            checked
+                                        >
+                                        <div class="mode-card-body">
+                                            <div class="mode-card-header">
+                                                <span class="mode-card-title">Demo Mode</span>
+                                                <span class="badge badge-demo">Sample Bank</span>
+                                            </div>
+                                            <p class="mode-card-desc">
+                                                Uses the built-in demo question bank. No uploaded PDF required.
+                                            </p>
+                                        </div>
+                                    </label>
+
+                                    <label class="mode-card is-disabled" id="mode-card-ai" for="exam-mode-ai">
+                                        <input
+                                            type="radio"
+                                            id="exam-mode-ai"
+                                            name="exam-provider-mode"
+                                            value="ai"
+                                            class="mode-radio"
+                                            disabled
+                                        >
+                                        <div class="mode-card-body">
+                                            <div class="mode-card-header">
+                                                <span class="mode-card-title">AI Mode</span>
+                                                <span class="badge badge-ai">Gemini AI</span>
+                                            </div>
+                                            <p class="mode-card-desc">
+                                                Generates unique questions strictly from your uploaded PDF.
+                                            </p>
+                                            <p class="mode-card-meta" id="ai-mode-status-note">
+                                                Upload a PDF above to enable AI Mode.
+                                            </p>
+                                        </div>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="ai-upload-context" id="ai-upload-context" hidden>
+                                <span class="badge badge-success">PDF Ready</span>
+                                <span id="ai-upload-context-text"></span>
+                            </div>
+
+                            <div class="exam-setup-grid" id="exam-setup-grid">
+                                <div class="control-group">
+                                    <label for="exam-question-count" class="control-label">Number of Questions</label>
+                                    <select id="exam-question-count" class="select-input">
+                                        <option value="5">5 questions</option>
+                                        <option value="10" selected>10 questions</option>
+                                        <option value="16">16 questions (full demo bank)</option>
+                                        <option value="20">20 questions (test limit handling)</option>
+                                    </select>
+                                </div>
+
+                                <div class="control-group" id="ai-difficulty-group" hidden>
+                                    <label for="exam-difficulty-select" class="control-label">Difficulty</label>
+                                    <select id="exam-difficulty-select" class="select-input">
+                                        <option value="easy">Easy</option>
+                                        <option value="medium">Medium</option>
+                                        <option value="hard">Hard</option>
+                                        <option value="mixed" selected>Mixed</option>
+                                    </select>
+                                </div>
+
+                                <div class="control-group">
+                                    <label for="exam-duration-select" class="control-label">Exam Duration</label>
+                                    <select id="exam-duration-select" class="select-input">
+                                        <option value="1">1 minute</option>
+                                        <option value="5">5 minutes</option>
+                                        <option value="10" selected>10 minutes</option>
+                                        <option value="15">15 minutes</option>
+                                        <option value="30">30 minutes</option>
+                                    </select>
+                                </div>
+
+                                <div class="exam-start-action">
+                                    <button type="button" class="btn btn-primary" id="start-exam-btn">
+                                        Start Examination
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="upload-progress" id="exam-loading-progress" hidden role="status" aria-live="polite">
+                            <span class="spinner" aria-hidden="true"></span>
+                            <span id="exam-loading-text">Loading examination questions...</span>
+                        </div>
+
+                        <div class="upload-status" id="exam-status" hidden role="status" aria-live="polite"></div>
+
+                        <!-- 2. Active Examination Stage -->
+                        <div class="exam-active-container" id="exam-active-panel" hidden>
+                            <div class="exam-topbar">
+                                <div class="exam-progress-meta">
+                                    <div class="exam-progress-badges">
+                                        <span class="badge badge-demo" id="active-exam-type-badge">DEMO EXAM</span>
+                                        <span class="exam-progress-text" id="exam-progress-text">Question 1 of 10</span>
+                                    </div>
+                                    <span class="exam-answered-summary" id="exam-answered-summary">0 of 10 answered</span>
+                                </div>
+
+                                <div class="exam-timer-box" id="exam-timer-box" role="timer" aria-label="Remaining examination time">
+                                    <span class="exam-timer-label">Time Remaining</span>
+                                    <span class="exam-timer-value" id="exam-timer-display">10:00</span>
+                                </div>
+                            </div>
+
+                            <div class="exam-layout">
+                                <!-- Question Display Area -->
+                                <div class="exam-main-pane">
+                                    <div id="exam-question-stage"></div>
+
+                                    <div class="exam-nav-actions">
+                                        <div class="exam-step-buttons">
+                                            <button type="button" class="btn btn-secondary" id="prev-question-btn">
+                                                Previous
+                                            </button>
+                                            <button type="button" class="btn btn-secondary" id="next-question-btn">
+                                                Next
+                                            </button>
+                                        </div>
+
+                                        <button type="button" class="btn btn-primary" id="submit-exam-btn">
+                                            Submit Examination
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- Question Number Palette -->
+                                <aside class="exam-palette-pane" aria-label="Question Navigation Palette">
+                                    <div class="palette-header">
+                                        <h3 class="palette-title">Question Palette</h3>
+                                        <div class="palette-legend">
+                                            <span class="legend-item"><span class="legend-swatch is-current"></span> Current</span>
+                                            <span class="legend-item"><span class="legend-swatch is-answered"></span> Answered</span>
+                                            <span class="legend-item"><span class="legend-swatch"></span> Unanswered</span>
+                                        </div>
+                                    </div>
+                                    <div class="question-palette" id="question-palette"></div>
+                                </aside>
+                            </div>
+                        </div>
+
+                        <!-- 3. Results Dashboard, Topic-Wise Analysis & Question Review (Stage 5) -->
+                        <div class="exam-submitted-panel" id="exam-submitted-panel" hidden role="region" aria-label="Examination Results Dashboard">
+                            <div class="results-header">
+                                <div>
+                                    <div class="results-badges-row">
+                                        <span class="badge badge-success" id="submitted-mode-badge">Graded</span>
+                                        <span class="badge badge-demo" id="submitted-exam-type-badge">DEMO EXAM</span>
+                                    </div>
+                                    <h3 class="submitted-title" id="submitted-title">Examination Results</h3>
+                                    <p class="submitted-subtitle" id="submitted-subtitle">
+                                        Evaluated securely on the backend. Review your score, topic breakdown, and explanations below.
+                                    </p>
+                                </div>
+                                <button type="button" class="btn btn-primary" id="new-exam-btn">
+                                    Start New Examination
+                                </button>
+                            </div>
+
+                            <!-- Summary KPIs -->
+                            <div class="results-kpi-grid">
+                                <div class="stat-box">
+                                    <span class="stat-label">Total Questions</span>
+                                    <span class="stat-value" id="result-total-questions">0</span>
+                                </div>
+                                <div class="stat-box stat-box-success">
+                                    <span class="stat-label">Correct Answers</span>
+                                    <span class="stat-value" id="result-correct-answers">0</span>
+                                </div>
+                                <div class="stat-box stat-box-error">
+                                    <span class="stat-label">Incorrect Answers</span>
+                                    <span class="stat-value" id="result-incorrect-answers">0</span>
+                                </div>
+                                <div class="stat-box">
+                                    <span class="stat-label">Unanswered</span>
+                                    <span class="stat-value" id="result-unanswered-questions">0</span>
+                                </div>
+                                <div class="stat-box">
+                                    <span class="stat-label">Marks Obtained</span>
+                                    <span class="stat-value" id="result-marks-obtained">0 / 0</span>
+                                </div>
+                                <div class="stat-box stat-box-accent">
+                                    <span class="stat-label">Percentage</span>
+                                    <span class="stat-value" id="result-percentage">0%</span>
+                                </div>
+                                <div class="stat-box">
+                                    <span class="stat-label">Accuracy (Attempted)</span>
+                                    <span class="stat-value" id="result-accuracy">0%</span>
+                                </div>
+                            </div>
+
+                            <!-- Topic-Wise Analysis -->
+                            <div class="results-subsection">
+                                <h4 class="subsection-title">Topic-Wise Analysis</h4>
+                                <div class="topic-analysis-list" id="topic-analysis-list"></div>
+                            </div>
+
+                            <!-- Question-Wise Review -->
+                            <div class="results-subsection">
+                                <h4 class="subsection-title">Question-Wise Review</h4>
+                                <div class="question-review-list" id="question-review-list"></div>
+                            </div>
+                        </div>
+                    </article>
+
+                    <!-- Submission Confirmation Dialog -->
+                    <dialog class="exam-confirm-dialog" id="submit-confirm-dialog" aria-labelledby="confirm-dialog-title">
+                        <div class="dialog-content">
+                            <h3 class="dialog-title" id="confirm-dialog-title">Submit Examination?</h3>
+                            <p class="dialog-copy">
+                                Once submitted, you will no longer be able to change your answers.
+                            </p>
+
+                            <dl class="info-list dialog-summary">
+                                <div class="info-row">
+                                    <dt>Total Questions</dt>
+                                    <dd id="confirm-total-count">0</dd>
+                                </div>
+                                <div class="info-row">
+                                    <dt>Answered Questions</dt>
+                                    <dd id="confirm-answered-count">0</dd>
+                                </div>
+                                <div class="info-row">
+                                    <dt>Unanswered Questions</dt>
+                                    <dd id="confirm-unanswered-count">0</dd>
+                                </div>
+                            </dl>
+
+                            <p class="dialog-warning" id="confirm-unanswered-warning" hidden></p>
+
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="cancel-submit-btn">
+                                    Return to Examination
+                                </button>
+                                <button type="button" class="btn btn-primary" id="confirm-submit-btn">
+                                    Confirm Submission
+                                </button>
+                            </div>
+                        </div>
+                    </dialog>
+                </section>
+
+                <!-- Performance Analytics & Examination History (Stage 6) -->
+                <section class="analytics-section" id="analytics-section">
+                    <article class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Performance Analytics &amp; History</h2>
+                                <p class="card-subtitle">
+                                    Persistent metrics across completed examinations (Scope: <code>local_demo_user</code>)
+                                </p>
+                            </div>
+                            <div class="card-header-actions">
+                                <button type="button" class="btn btn-secondary btn-sm" id="refresh-analytics-btn">
+                                    Refresh
+                                </button>
+                                <button type="button" class="btn btn-danger-outline btn-sm" id="reset-history-btn">
+                                    Reset Exam History
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="upload-status" id="analytics-status" hidden role="status" aria-live="polite"></div>
+
+                        <!-- A. Overview Cards -->
+                        <div class="results-kpi-grid analytics-kpi-grid">
+                            <div class="stat-box">
+                                <span class="stat-label">Exams Completed</span>
+                                <span class="stat-value" id="analytics-exams-completed">0</span>
+                            </div>
+                            <div class="stat-box stat-box-accent">
+                                <span class="stat-label">Average Percentage</span>
+                                <span class="stat-value" id="analytics-avg-percentage">0%</span>
+                            </div>
+                            <div class="stat-box stat-box-success">
+                                <span class="stat-label">Highest Score</span>
+                                <span class="stat-value" id="analytics-highest-score">0</span>
+                            </div>
+                            <div class="stat-box">
+                                <span class="stat-label">Overall Accuracy</span>
+                                <span class="stat-value" id="analytics-overall-accuracy">0%</span>
+                            </div>
+                        </div>
+
+                        <!-- B. Performance Trends -->
+                        <div class="results-subsection">
+                            <h3 class="subsection-title">Performance Trends Over Time</h3>
+                            <div class="trends-container" id="analytics-trends-chart"></div>
+                        </div>
+
+                        <!-- C. Topic Analysis (Strongest, Weakest & Breakdown) -->
+                        <div class="results-subsection">
+                            <div class="history-header-row">
+                                <h3 class="subsection-title">Cross-Exam Topic Analysis</h3>
+                                <button type="button" class="btn-text" id="restore-topics-btn" hidden>
+                                    Restore Original Topics
+                                </button>
+                            </div>
+                            <div class="strengths-grid" id="analytics-strengths-grid">
+                                <div class="strength-box">
+                                    <span class="stat-label">Strongest Topics</span>
+                                    <div class="topic-pill-row" id="strongest-topics-list"></div>
+                                </div>
+                                <div class="strength-box">
+                                    <span class="stat-label">Weakest Topics</span>
+                                    <div class="topic-pill-row" id="weakest-topics-list"></div>
+                                </div>
+                            </div>
+                            <div class="topic-analysis-list" id="analytics-topics-list"></div>
+
+                            <!-- Topic Organisation Controls (Search-based Merge; per-card Rename & Delete) -->
+                            <div class="topic-organiser-panel" id="topic-organiser-panel">
+                                <div class="topic-organiser-header">
+                                    <h4 class="organiser-title">Organise Dashboard Topics</h4>
+                                    <span class="card-subtitle" id="topic-organiser-hint">
+                                        Use Rename or Delete on individual topic cards, or search to merge topics without modifying stored question snapshots.
+                                    </span>
+                                </div>
+                                <div class="merge-entry-bar" id="topic-organiser-controls">
+                                    <input
+                                        type="search"
+                                        id="merge-initial-search-input"
+                                        class="text-input"
+                                        maxlength="100"
+                                        placeholder="Search topics to merge..."
+                                        aria-label="Search topics to merge"
+                                    >
+                                    <button type="button" class="btn btn-secondary btn-sm" id="open-merge-selector-btn">
+                                        Select Topics to Merge
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- D. Examination History -->
+                        <div class="results-subsection">
+                            <div class="history-header-row">
+                                <h3 class="subsection-title">Examination History</h3>
+                                <div class="history-pagination" id="history-pagination" hidden>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="history-prev-btn">
+                                        Previous
+                                    </button>
+                                    <span class="history-page-info" id="history-page-info">Page 1</span>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="history-next-btn">
+                                        Next
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="history-container" id="exam-history-container"></div>
+                        </div>
+                    </article>
+
+                    <!-- Two-Step Confirmation Dialog for Resetting Exam History -->
+                    <dialog class="exam-confirm-dialog" id="reset-history-dialog" aria-labelledby="reset-dialog-title">
+                        <div class="dialog-content" id="reset-step-1">
+                            <h3 class="dialog-title" id="reset-dialog-title">Reset Exam History?</h3>
+                            <p class="dialog-copy">
+                                All recorded exam attempts, submitted answers, and associated performance analytics will be permanently deleted. Uploaded study materials, the demo question bank, and API settings will be preserved.
+                            </p>
+                            <p class="dialog-warning" id="reset-active-exam-warning" hidden>
+                                Note: You currently have an active examination in progress. Resetting history will also discard that active attempt.
+                            </p>
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="reset-cancel-step1-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-danger" id="reset-continue-btn">
+                                    Continue
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="dialog-content" id="reset-step-2" hidden>
+                            <h3 class="dialog-title">Final Confirmation</h3>
+                            <div class="dialog-danger-box">
+                                <strong>Permanent Deletion:</strong> Are you sure you want to permanently erase all exam attempts, submitted answers, and analytics records? This action cannot be undone.
+                            </div>
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="reset-back-btn">
+                                    Back
+                                </button>
+                                <button type="button" class="btn btn-secondary" id="reset-cancel-step2-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-danger" id="reset-confirm-btn">
+                                    Permanently Delete History
+                                </button>
+                            </div>
+                        </div>
+                    </dialog>
+
+                    <!-- Rename Topic Dialog -->
+                    <dialog class="exam-confirm-dialog" id="rename-topic-dialog" aria-labelledby="rename-dialog-title">
+                        <div class="dialog-content">
+                            <h3 class="dialog-title" id="rename-dialog-title">Rename Topic</h3>
+                            <p class="dialog-copy">
+                                Rename <strong id="rename-topic-current-display"></strong> across your analytics dashboard. Underlying exam attempts and question snapshots remain unchanged.
+                            </p>
+                            <div class="control-group dialog-input-group">
+                                <label for="rename-topic-modal-input" class="control-label">New Topic Label</label>
+                                <input
+                                    type="text"
+                                    id="rename-topic-modal-input"
+                                    class="text-input"
+                                    maxlength="100"
+                                    placeholder="Enter new topic label"
+                                >
+                            </div>
+                            <div class="upload-status is-error dialog-inline-error" id="rename-topic-error" hidden role="alert"></div>
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="rename-topic-cancel-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-primary" id="rename-topic-confirm-btn">
+                                    Save New Name
+                                </button>
+                            </div>
+                        </div>
+                    </dialog>
+
+                    <!-- Delete Topic Confirmation Dialog -->
+                    <dialog class="exam-confirm-dialog" id="delete-topic-dialog" aria-labelledby="delete-topic-dialog-title">
+                        <div class="dialog-content">
+                            <h3 class="dialog-title" id="delete-topic-dialog-title">Delete Topic from Dashboard?</h3>
+                            <p class="dialog-copy">
+                                Topic: <strong id="delete-topic-name-display"></strong>
+                            </p>
+                            <div class="dialog-warning" id="delete-topic-impact-summary"></div>
+                            <p class="dialog-copy">
+                                Deleting this topic removes it from your organised topic list and topic analytics. Your historical exam attempts, overall scores, and submitted answers will <strong>not</strong> be deleted.
+                            </p>
+                            <div class="upload-status is-error dialog-inline-error" id="delete-topic-error" hidden role="alert"></div>
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="delete-topic-cancel-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-danger" id="delete-topic-confirm-btn">
+                                    Delete Topic
+                                </button>
+                            </div>
+                        </div>
+                    </dialog>
+
+                    <!-- Search-Based Merge Topics Dialog -->
+                    <dialog class="exam-confirm-dialog merge-dialog" id="merge-topics-dialog" aria-labelledby="merge-dialog-title">
+                        <div class="dialog-content" id="merge-step-1">
+                            <h3 class="dialog-title" id="merge-dialog-title">Select Topics to Merge</h3>
+                            <p class="dialog-copy">
+                                Search for topics by keyword and select at least two topics to merge.
+                            </p>
+
+                            <div class="control-group dialog-input-group">
+                                <label for="merge-selector-search-input" class="control-label">Search Topics</label>
+                                <input
+                                    type="search"
+                                    id="merge-selector-search-input"
+                                    class="text-input"
+                                    maxlength="100"
+                                    placeholder="Type a keyword to search topics..."
+                                >
+                            </div>
+
+                            <div class="upload-progress" id="merge-search-loading" hidden role="status" aria-live="polite">
+                                <span class="spinner" aria-hidden="true"></span>
+                                <span>Searching topics...</span>
+                            </div>
+
+                            <div class="merge-results-box" id="merge-search-results"></div>
+
+                            <div class="merge-selected-box" id="merge-selected-container">
+                                <div class="merge-selected-header">
+                                    <span class="control-label">Selected Topics</span>
+                                    <span class="card-subtitle" id="merge-selected-count">0 selected</span>
+                                </div>
+                                <div class="merge-selected-list" id="merge-selected-list"></div>
+                            </div>
+
+                            <div class="upload-status is-error dialog-inline-error" id="merge-step1-error" hidden role="alert"></div>
+
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="merge-cancel-step1-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-primary" id="merge-continue-btn" disabled>
+                                    Continue
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="dialog-content" id="merge-step-2" hidden>
+                            <h3 class="dialog-title">Choose Final Topic Name</h3>
+                            <p class="dialog-copy">
+                                Enter a final topic name or select one of your chosen labels below.
+                            </p>
+
+                            <div class="control-group dialog-input-group">
+                                <label for="merge-target-name-input" class="control-label">Final Merged Topic Label</label>
+                                <input
+                                    type="text"
+                                    id="merge-target-name-input"
+                                    class="text-input"
+                                    maxlength="100"
+                                    placeholder="Enter final topic name"
+                                >
+                                <div class="topic-pill-row merge-target-suggestions" id="merge-target-suggestions"></div>
+                            </div>
+
+                            <div class="merge-preview-box" id="merge-preview-box"></div>
+                            <div class="upload-status is-error dialog-inline-error" id="merge-step2-error" hidden role="alert"></div>
+
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="merge-back-step2-btn">
+                                    Back
+                                </button>
+                                <button type="button" class="btn btn-secondary" id="merge-cancel-step2-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-primary" id="merge-review-confirm-btn" disabled>
+                                    Continue
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="dialog-content" id="merge-step-3" hidden>
+                            <h3 class="dialog-title">Confirm Topic Merge</h3>
+                            <div class="dialog-warning" id="merge-confirm-summary"></div>
+                            <p class="dialog-copy">
+                                Merged analytics will combine counts and recalculate accuracy immediately. Historical exam attempts and original question records remain preserved.
+                            </p>
+                            <div class="upload-status is-error dialog-inline-error" id="merge-step3-error" hidden role="alert"></div>
+
+                            <div class="dialog-actions">
+                                <button type="button" class="btn btn-secondary" id="merge-back-step3-btn">
+                                    Back
+                                </button>
+                                <button type="button" class="btn btn-secondary" id="merge-cancel-step3-btn">
+                                    Cancel
+                                </button>
+                                <button type="button" class="btn btn-primary" id="merge-apply-confirm-btn">
+                                    Confirm Merge
+                                </button>
+                            </div>
+                        </div>
+                    </dialog>
+                </section>
+
+                <!-- Dashboard Grid -->
+                <section class="dashboard-grid" id="system-status">
+                    <!-- Live Health Check Card -->
+                    <article class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Backend Health Monitor</h2>
+                                <p class="card-subtitle">Live response from <code>/api/health</code></p>
+                            </div>
+                            <span class="badge badge-neutral" id="card-health-badge">Pending</span>
+                        </div>
+
+                        <dl class="info-list">
+                            <div class="info-row">
+                                <dt>Status</dt>
+                                <dd id="health-status">—</dd>
+                            </div>
+                            <div class="info-row">
+                                <dt>Service</dt>
+                                <dd id="health-service">—</dd>
+                            </div>
+                            <div class="info-row">
+                                <dt>Stage</dt>
+                                <dd id="health-stage">—</dd>
+                            </div>
+                            <div class="info-row">
+                                <dt>Message</dt>
+                                <dd id="health-message">—</dd>
+                            </div>
+                            <div class="info-row">
+                                <dt>Last Checked</dt>
+                                <dd id="health-checked-at">—</dd>
+                            </div>
+                        </dl>
+                    </article>
+
+                    <!-- Active Foundation Components Card -->
+                    <article class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Foundation Components</h2>
+                                <p class="card-subtitle">Stage 1 modular separation</p>
+                            </div>
+                            <span class="badge badge-success">Active</span>
+                        </div>
+
+                        <ul class="component-list">
+                            <li class="component-item">
+                                <div>
+                                    <p class="component-name">Backend API Server</p>
+                                    <p class="component-meta">Python · FastAPI · Uvicorn</p>
+                                </div>
+                                <span class="tag tag-active">Running</span>
+                            </li>
+                            <li class="component-item">
+                                <div>
+                                    <p class="component-name">Frontend Interface</p>
+                                    <p class="component-meta">HTML5 · CSS3 · Vanilla JavaScript</p>
+                                </div>
+                                <span class="tag tag-active">Loaded</span>
+                            </li>
+                            <li class="component-item">
+                                <div>
+                                    <p class="component-name">Static Asset Routing</p>
+                                    <p class="component-meta">Served cleanly via FastAPI StaticFiles</p>
+                                </div>
+                                <span class="tag tag-active">Configured</span>
+                            </li>
+                        </ul>
+                    </article>
+                </section>
+
+                <!-- Planned Future Modules (Clearly marked as unbuilt) -->
+                <section class="roadmap-section" id="roadmap">
+                    <div class="section-heading">
+                        <h2 class="section-title">Upcoming Platform Modules</h2>
+                        <p class="section-subtitle">
+                            Scheduled for future development stages after Stage 1 verification.
+                        </p>
+                    </div>
+
+                    <div class="roadmap-grid">
+                        <article class="card">
+                            <div class="card-header">
+                                <h3 class="card-title">Study Material Ingestion</h3>
+                                <span class="badge badge-success">Active</span>
+                            </div>
+                            <p class="card-copy">
+                                PDF upload and PyMuPDF text extraction are active via <code>POST /api/upload</code>.
+                            </p>
+                        </article>
+
+                        <article class="card">
+                            <div class="card-header">
+                                <h3 class="card-title">Examination &amp; Grading</h3>
+                                <span class="badge badge-success">Active</span>
+                            </div>
+                            <p class="card-copy">
+                                Timed MCQ workspace with server-side grading, topic analysis, and question-wise review via <code>/api/exams/*</code>.
+                            </p>
+                        </article>
+
+                        <article class="card">
+                            <div class="card-header">
+                                <h3 class="card-title">Performance Analytics</h3>
+                                <span class="badge badge-success">Active</span>
+                            </div>
+                            <p class="card-copy">
+                                SQLite persistence, exam history, score trends, and cross-exam topic analysis via <code>/api/analytics</code>.
+                            </p>
+                        </article>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+</body>
+</html>
