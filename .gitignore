@@ -27,3 +27,13 @@ data/
 *.db-journal
 *.sqlite
 *.sqlite3
+# Additional secrets
+.env.*
+
+# Temporary uploads and generated files
+uploads/
+temp/
+
+# Python build artifacts
+build/
+dist/
