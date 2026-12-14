@@ -240,6 +240,7 @@ code {
     height: 8px;
     border-radius: 50%;
     background-color: #94a3b8;
+    flex-shrink: 0;
 }
 
 .status-pill.is-online .status-indicator {
@@ -300,10 +301,12 @@ code {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+    max-width: 100%;
     padding: 0.45rem 0.85rem;
     border-radius: var(--radius-sm);
     font-size: 0.85rem;
     font-weight: 600;
+    overflow-wrap: anywhere;
     border: 1px solid var(--border-light);
     background-color: var(--bg-subtle);
     color: var(--text-secondary);
@@ -343,12 +346,14 @@ code {
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
+    min-width: 0;
 }
 
 .metric-item {
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
+    min-width: 0;
 }
 
 .metric-label {
@@ -363,6 +368,7 @@ code {
     font-size: 0.92rem;
     font-weight: 600;
     color: var(--text-primary);
+    overflow-wrap: anywhere;
 }
 
 /* Buttons */

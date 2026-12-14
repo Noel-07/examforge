@@ -1912,6 +1912,7 @@ function initializeAnalyticsAndHistory() {
     const deleteConfirmBtn = document.getElementById("delete-topic-confirm-btn");
 
     const openMergeBtn = document.getElementById("open-merge-selector-btn");
+    const mergeDialog = document.getElementById("merge-topics-dialog");
     const mergeInitialInput = document.getElementById("merge-initial-search-input");
     const mergeSearchInput = document.getElementById("merge-selector-search-input");
     const mergeSearchResults = document.getElementById("merge-search-results");
@@ -2078,6 +2079,11 @@ function initializeAnalyticsAndHistory() {
     }
     if (mergeApplyConfirmBtn) {
         mergeApplyConfirmBtn.addEventListener("click", confirmApplyTopicMerge);
+    }
+    if (mergeDialog) {
+        mergeDialog.addEventListener("cancel", () => {
+            closeMergeTopicsDialog();
+        });
     }
     if (prevBtn) {
         prevBtn.addEventListener("click", () => {
