@@ -130,7 +130,7 @@ def cleanup_temp_file(file_path: Path | None) -> None:
 def extract_text_from_pdf_file(pdf_path: Path, safe_filename: str) -> PDFExtractionResult:
     """Extract readable text from a PDF on disk using PyMuPDF."""
     try:
-        with pymupdf.open(pdf_path) as document:
+        with pymupdf.open(stream=pdf_path.read_bytes(), filetype="pdf") as document:
             if document.needs_pass:
                 raise PDFProcessingError(
                     "Password-protected PDFs are not supported.",

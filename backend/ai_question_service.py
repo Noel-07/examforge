@@ -1,7 +1,7 @@
-"""Standalone AI question generation service for ExamForge AI (Stage 7.2).
+"""AI question generation service for ExamForge AI.
 
-Bridges extracted PDF text from `backend.pdf_processor` to
-`backend.gemini_provider.GeminiQuestionProvider` with input normalization,
+Bridges extracted study material (`StudyMaterial` and legacy `PDFExtractionResult`)
+to `backend.gemini_provider.GeminiQuestionProvider` with input normalization,
 strict size/sufficiency validation, prompt-injection boundary preservation,
 and zero fallback to demo questions.
 """
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import re
 
+from backend.document_models import StudyMaterial
 from backend.gemini_provider import (
     GeminiQuestionProvider,
     MAX_SOURCE_CHARS,
@@ -40,12 +41,15 @@ _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 @dataclass(frozen=True)
 class PreparedPDFText:
-    """Validated and normalized study material extracted from a PDF."""
+    """Validated and normalized study material extracted from a document."""
 
     text: str
     original_char_count: int
     normalized_char_count: int
     word_count: int
+
+
+PreparedStudyMaterial = PreparedPDFText
 
 
 def normalize_pdf_text(raw_text: str) -> str:
@@ -60,6 +64,9 @@ def normalize_pdf_text(raw_text: str) -> str:
     collapsed = "\n".join(normalized_lines)
     collapsed = _MULTI_NEWLINE_RE.sub("\n\n", collapsed)
     return collapsed.strip()
+
+
+normalize_study_text = normalize_pdf_text
 
 
 class AIQuestionService:
@@ -130,25 +137,29 @@ class AIQuestionService:
             )
         return normalized
 
-    def prepare_pdf_text(self, extracted_text: str | None) -> PreparedPDFText:
-        """Validate and normalize extracted PDF text without silent truncation."""
+    def _prepare_text(
+        self,
+        extracted_text: str | None,
+        source_label: str = "study material",
+    ) -> PreparedPDFText:
+        """Validate and normalize extracted study text without silent truncation."""
         if extracted_text is None or not isinstance(extracted_text, str):
             raise QuestionEngineError(
-                "Extracted PDF text is empty or missing.",
+                f"Extracted {source_label} text is empty or missing.",
                 status_code=400,
             )
 
         original_char_count = len(extracted_text)
         if not extracted_text.strip():
             raise QuestionEngineError(
-                "Extracted PDF text is empty or contains only whitespace.",
+                f"Extracted {source_label} text is empty or contains only whitespace.",
                 status_code=400,
             )
 
         normalized_text = normalize_pdf_text(extracted_text)
         if not normalized_text:
             raise QuestionEngineError(
-                "Extracted PDF text contains no usable study content after whitespace normalization.",
+                f"Extracted {source_label} text contains no usable study content after whitespace normalization.",
                 status_code=400,
             )
 
@@ -157,7 +168,7 @@ class AIQuestionService:
 
         if normalized_char_count < self.min_input_chars or word_count < self.min_input_words:
             raise QuestionEngineError(
-                "Insufficient study material extracted from PDF "
+                f"Insufficient study material extracted from {source_label} "
                 f"({normalized_char_count} characters, {word_count} words). "
                 f"At least {self.min_input_chars} characters and "
                 f"{self.min_input_words} words are required.",
@@ -167,7 +178,7 @@ class AIQuestionService:
         limit = self.effective_max_input_chars
         if normalized_char_count > limit:
             raise QuestionEngineError(
-                f"Extracted PDF text exceeds the maximum supported limit of {limit} characters "
+                f"Extracted {source_label} text exceeds the maximum supported limit of {limit} characters "
                 f"(received {normalized_char_count} characters after normalization). "
                 "Please provide a shorter passage instead of truncating study material.",
                 status_code=400,
@@ -180,24 +191,48 @@ class AIQuestionService:
             word_count=word_count,
         )
 
+    def prepare_pdf_text(self, extracted_text: str | None) -> PreparedPDFText:
+        """Validate and normalize extracted PDF text without silent truncation."""
+        return self._prepare_text(extracted_text, source_label="PDF")
+
+    def prepare_study_material(self, material: StudyMaterial) -> PreparedStudyMaterial:
+        """Validate a StudyMaterial instance and prepare its text for AI generation."""
+        if not isinstance(material, StudyMaterial):
+            raise QuestionEngineError(
+                "Invalid StudyMaterial object.",
+                status_code=400,
+            )
+        if material.extraction_status in {"empty", "failed"}:
+            detail = (
+                material.extraction_warnings[0]
+                if material.extraction_warnings
+                else f"Cannot generate questions from an {material.extraction_status} {material.file_type.upper()} extraction."
+            )
+            raise QuestionEngineError(detail, status_code=400)
+
+        return self._prepare_text(
+            material.extracted_text,
+            source_label=material.file_type.upper(),
+        )
+
     def _get_provider(self) -> QuestionProvider:
         if self._provider is None:
             self._provider = GeminiQuestionProvider()
         return self._provider
 
-    def generate_from_pdf_text(
+    def _generate_from_prepared(
         self,
-        extracted_text: str | None,
-        question_count: int = DEFAULT_QUESTION_COUNT,
-        difficulty: str | None = "mixed",
+        prepared: PreparedPDFText,
+        question_count: int,
+        difficulty: str | None,
+        source_meta: str,
     ) -> QuestionBatchResult:
-        """Validate extracted PDF text and generate validated MCQs via Gemini."""
         validated_count = self.validate_question_count(question_count)
         validated_difficulty = self.validate_difficulty(difficulty)
-        prepared = self.prepare_pdf_text(extracted_text)
 
         logger.info(
-            "Starting AI question generation (chars=%d, words=%d, count=%d, difficulty=%s)",
+            "Starting AI question generation (%s, chars=%d, words=%d, count=%d, difficulty=%s)",
+            source_meta,
             prepared.normalized_char_count,
             prepared.word_count,
             validated_count,
@@ -223,6 +258,40 @@ class AIQuestionService:
             result.returned_count,
         )
         return result
+
+    def generate_from_study_material(
+        self,
+        material: StudyMaterial,
+        question_count: int = DEFAULT_QUESTION_COUNT,
+        difficulty: str | None = "mixed",
+    ) -> QuestionBatchResult:
+        """Validate a StudyMaterial object and generate validated MCQs via Gemini."""
+        self.validate_question_count(question_count)
+        self.validate_difficulty(difficulty)
+        prepared = self.prepare_study_material(material)
+        return self._generate_from_prepared(
+            prepared=prepared,
+            question_count=question_count,
+            difficulty=difficulty,
+            source_meta=f"material_id={material.material_id}, file_type={material.file_type}",
+        )
+
+    def generate_from_pdf_text(
+        self,
+        extracted_text: str | None,
+        question_count: int = DEFAULT_QUESTION_COUNT,
+        difficulty: str | None = "mixed",
+    ) -> QuestionBatchResult:
+        """Validate extracted PDF text and generate validated MCQs via Gemini."""
+        self.validate_question_count(question_count)
+        self.validate_difficulty(difficulty)
+        prepared = self.prepare_pdf_text(extracted_text)
+        return self._generate_from_prepared(
+            prepared=prepared,
+            question_count=question_count,
+            difficulty=difficulty,
+            source_meta="source=raw_text",
+        )
 
     def generate_from_pdf_result(
         self,

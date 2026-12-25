@@ -18,7 +18,13 @@ BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
 DEFAULT_DB_PATH = (PROJECT_ROOT / "data" / "examforge.db").resolve()
 DEFAULT_USER_SCOPE = "local_demo_user"
-REQUIRED_TABLES = ("exams", "exam_questions", "submitted_answers")
+REQUIRED_TABLES = (
+    "exams",
+    "exam_questions",
+    "submitted_answers",
+    "exam_generation_jobs",
+    "exam_generation_batches",
+)
 
 
 class DatabaseError(Exception):
@@ -89,7 +95,100 @@ CREATE INDEX IF NOT EXISTS idx_exam_questions_exam_order
 
 CREATE INDEX IF NOT EXISTS idx_submitted_answers_exam_qid
     ON submitted_answers(exam_id, question_id);
+
+CREATE TABLE IF NOT EXISTS exam_generation_jobs (
+    id TEXT PRIMARY KEY,
+    user_scope TEXT NOT NULL DEFAULT 'local_demo_user',
+    request_id TEXT,
+    upload_id TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL CHECK(duration_minutes >= 1),
+    batch_size INTEGER NOT NULL CHECK(batch_size >= 1),
+    status TEXT NOT NULL CHECK(status IN ('queued', 'processing', 'completed', 'failed', 'cancelled')),
+    cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0, 1)),
+    total_questions INTEGER NOT NULL CHECK(total_questions >= 1),
+    generated_questions INTEGER NOT NULL DEFAULT 0 CHECK(generated_questions >= 0),
+    total_batches INTEGER NOT NULL CHECK(total_batches >= 1),
+    completed_batches INTEGER NOT NULL DEFAULT 0 CHECK(completed_batches >= 0),
+    failed_batches INTEGER NOT NULL DEFAULT 0 CHECK(failed_batches >= 0),
+    exam_id TEXT,
+    error_code INTEGER,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS exam_generation_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    batch_index INTEGER NOT NULL CHECK(batch_index >= 1),
+    target_count INTEGER NOT NULL CHECK(target_count >= 1),
+    generated_count INTEGER NOT NULL DEFAULT 0 CHECK(generated_count >= 0),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+    status TEXT NOT NULL CHECK(status IN ('pending', 'processing', 'completed', 'failed', 'cancelled')),
+    questions_json TEXT,
+    error_code INTEGER,
+    error_message TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (job_id) REFERENCES exam_generation_jobs(id) ON DELETE CASCADE,
+    UNIQUE (job_id, batch_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_scope_status_created
+    ON exam_generation_jobs(user_scope, status, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_scope_request_id
+    ON exam_generation_jobs(user_scope, request_id)
+    WHERE request_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_job_batches_job_order
+    ON exam_generation_batches(job_id, batch_index);
 """
+
+REQUIRED_JOB_COLUMNS = (
+    "id",
+    "user_scope",
+    "request_id",
+    "upload_id",
+    "difficulty",
+    "duration_minutes",
+    "batch_size",
+    "status",
+    "cancel_requested",
+    "total_questions",
+    "generated_questions",
+    "total_batches",
+    "completed_batches",
+    "failed_batches",
+    "exam_id",
+    "error_code",
+    "error_message",
+    "created_at",
+    "updated_at",
+    "started_at",
+    "completed_at",
+    "expires_at",
+)
+
+REQUIRED_BATCH_COLUMNS = (
+    "id",
+    "job_id",
+    "batch_index",
+    "target_count",
+    "generated_count",
+    "attempt_count",
+    "status",
+    "questions_json",
+    "error_code",
+    "error_message",
+    "started_at",
+    "completed_at",
+)
 
 
 class DatabaseManager:
@@ -123,12 +222,36 @@ class DatabaseManager:
                         raise DatabaseError(
                             f"Database schema verification failed; missing tables: {missing}"
                         )
+                    self._verify_table_columns(
+                        conn, "exam_generation_jobs", REQUIRED_JOB_COLUMNS
+                    )
+                    self._verify_table_columns(
+                        conn, "exam_generation_batches", REQUIRED_BATCH_COLUMNS
+                    )
                 self._initialized = True
                 logger.info("SQLite database initialized at %s", self._db_path)
             except sqlite3.Error as exc:
                 self._initialized = False
                 logger.exception("Failed to initialize SQLite database at %s", self._db_path)
                 raise DatabaseError(f"Failed to initialize SQLite database: {exc}") from exc
+
+    @staticmethod
+    def _verify_table_columns(
+        conn: sqlite3.Connection,
+        table_name: str,
+        required_columns: tuple[str, ...],
+    ) -> None:
+        """Verify that migrated/initialized tables expose every expected column."""
+        present = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table_name});").fetchall()
+        }
+        missing_cols = [col for col in required_columns if col not in present]
+        if missing_cols:
+            raise DatabaseError(
+                f"Database schema verification failed on '{table_name}'; "
+                f"missing columns: {missing_cols}"
+            )
 
     def _ensure_ready(self) -> None:
         """Ensure the database file and schema are initialized before use."""

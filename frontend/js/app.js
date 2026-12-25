@@ -23,6 +23,55 @@ const TOPIC_DELETE_ENDPOINT = "/api/analytics/topics";
 const ACTIVE_EXAM_STORAGE_KEY = "examforge_active_exam_v1";
 const HISTORY_PAGE_SIZE = 10;
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const AI_MAX_INPUT_CHARS = 30000;
+
+const SUPPORTED_DOCUMENT_FORMATS = {
+    pdf: {
+        extension: ".pdf",
+        label: "PDF",
+        statLabel: "Pages",
+        unitSingular: "page",
+        unitPlural: "pages",
+        mimeTypes: new Set([
+            "application/pdf",
+            "application/x-pdf",
+            "application/octet-stream",
+        ]),
+    },
+    docx: {
+        extension: ".docx",
+        label: "DOCX",
+        statLabel: "Sections (Approx.)",
+        unitSingular: "section",
+        unitPlural: "sections",
+        mimeTypes: new Set([
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/octet-stream",
+        ]),
+    },
+    pptx: {
+        extension: ".pptx",
+        label: "PPTX",
+        statLabel: "Slides",
+        unitSingular: "slide",
+        unitPlural: "slides",
+        mimeTypes: new Set([
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/octet-stream",
+        ]),
+    },
+    txt: {
+        extension: ".txt",
+        label: "TXT",
+        statLabel: "Document",
+        unitSingular: "document",
+        unitPlural: "documents",
+        mimeTypes: new Set([
+            "text/plain",
+            "application/octet-stream",
+        ]),
+    },
+};
 
 const DEMO_COUNT_OPTIONS = [
     { value: "5", label: "5 questions" },
@@ -56,8 +105,12 @@ let selectedExamMode = "demo";
 const uploadState = {
     uploadId: null,
     filename: null,
+    fileType: null,
     totalPages: 0,
     extractedCharacterCount: 0,
+    wordCount: 0,
+    extractionStatus: null,
+    extractionWarnings: [],
     expiresAt: null,
 };
 
@@ -294,6 +347,123 @@ function clearUploadStatus() {
 }
 
 /**
+ * Document format detection, MIME normalization, and safe preview helpers.
+ */
+function normalizeMimeType(rawMimeType) {
+    if (typeof rawMimeType !== "string" || !rawMimeType.trim()) {
+        return "";
+    }
+    return rawMimeType.split(";", 1)[0].trim().toLowerCase();
+}
+
+function getFormatConfigFromFilename(filename) {
+    if (typeof filename !== "string" || !filename.trim()) {
+        return null;
+    }
+    const lower = filename.trim().toLowerCase();
+    const dotIndex = lower.lastIndexOf(".");
+    if (dotIndex < 0 || dotIndex === lower.length - 1) {
+        return null;
+    }
+    const extKey = lower.slice(dotIndex + 1);
+    const config = SUPPORTED_DOCUMENT_FORMATS[extKey];
+    return config ? { fileType: extKey, ...config } : null;
+}
+
+function getFormatConfigByType(fileType) {
+    const normalized = String(fileType || "pdf").trim().toLowerCase();
+    const config = SUPPORTED_DOCUMENT_FORMATS[normalized] || SUPPORTED_DOCUMENT_FORMATS.pdf;
+    return { fileType: normalized in SUPPORTED_DOCUMENT_FORMATS ? normalized : "pdf", ...config };
+}
+
+function formatExtractionUnits(fileType, count) {
+    const numericCount = Number.isFinite(Number(count)) ? Number(count) : 0;
+    const config = getFormatConfigByType(fileType);
+    const label = numericCount === 1 ? config.unitSingular : config.unitPlural;
+    return `${numericCount} ${label}`;
+}
+
+function renderSelectedFileTypeBadge(fileType) {
+    const badgeEl = document.getElementById("selected-file-type-badge");
+    if (!badgeEl) {
+        return;
+    }
+    if (!fileType) {
+        badgeEl.hidden = true;
+        badgeEl.textContent = "";
+        badgeEl.className = "format-pill";
+        return;
+    }
+    const config = getFormatConfigByType(fileType);
+    badgeEl.className = `format-pill format-${config.fileType}`;
+    badgeEl.textContent = config.label;
+    badgeEl.hidden = false;
+}
+
+function renderExtractionWarnings(warnings) {
+    const warningsEl = document.getElementById("extraction-warnings");
+    if (!warningsEl) {
+        return;
+    }
+    warningsEl.replaceChildren();
+    const cleaned = Array.isArray(warnings)
+        ? warnings.map((item) => String(item || "").trim()).filter(Boolean)
+        : [];
+    if (cleaned.length === 0) {
+        warningsEl.hidden = true;
+        return;
+    }
+
+    const titleEl = document.createElement("p");
+    titleEl.className = "extraction-warnings-title";
+    titleEl.textContent = "Extraction Warnings";
+
+    const listEl = document.createElement("ul");
+    listEl.className = "extraction-warnings-list";
+    cleaned.forEach((warningText) => {
+        const li = document.createElement("li");
+        li.textContent = warningText;
+        listEl.appendChild(li);
+    });
+
+    warningsEl.appendChild(titleEl);
+    warningsEl.appendChild(listEl);
+    warningsEl.hidden = false;
+}
+
+function renderExtractionAdvisory(charCount, fileType, hasUploadId) {
+    const advisoryEl = document.getElementById("extraction-advisory");
+    if (!advisoryEl) {
+        return;
+    }
+    if (!hasUploadId || charCount <= AI_MAX_INPUT_CHARS) {
+        advisoryEl.hidden = true;
+        advisoryEl.textContent = "";
+        return;
+    }
+
+    const formatLabel = getFormatConfigByType(fileType).label;
+    advisoryEl.textContent =
+        `Advisory: This ${formatLabel} document extracted ${charCount.toLocaleString()} characters, ` +
+        `which exceeds the ${AI_MAX_INPUT_CHARS.toLocaleString()}-character limit for Gemini AI exam generation. ` +
+        "You can review the preview here or upload a shorter excerpt for AI Mode.";
+    advisoryEl.hidden = false;
+}
+
+function resetUploadStateFields() {
+    uploadState.uploadId = null;
+    uploadState.filename = null;
+    uploadState.fileType = null;
+    uploadState.totalPages = 0;
+    uploadState.extractedCharacterCount = 0;
+    uploadState.wordCount = 0;
+    uploadState.extractionStatus = null;
+    uploadState.extractionWarnings = [];
+    uploadState.expiresAt = null;
+    pendingAiRequest = { requestId: null, signature: null };
+}
+
+/**
  * Update UI state when a file is selected or cleared.
  */
 function isUploadExpired() {
@@ -305,12 +475,7 @@ function isUploadExpired() {
 }
 
 function clearUploadState() {
-    uploadState.uploadId = null;
-    uploadState.filename = null;
-    uploadState.totalPages = 0;
-    uploadState.extractedCharacterCount = 0;
-    uploadState.expiresAt = null;
-    pendingAiRequest = { requestId: null, signature: null };
+    resetUploadStateFields();
     syncExamModeUi();
 }
 
@@ -326,6 +491,7 @@ function setSelectedFile(file) {
 
     if (!file) {
         selectedPdfFile = null;
+        renderSelectedFileTypeBadge(null);
         fileBar.hidden = true;
         uploadBtn.disabled = true;
         if (fileInput) {
@@ -334,27 +500,36 @@ function setSelectedFile(file) {
         return;
     }
 
-    const isPdfExtension = file.name.toLowerCase().endsWith(".pdf");
-    const isPdfMime = !file.type || file.type === "application/pdf" || file.type === "application/x-pdf";
+    const formatConfig = getFormatConfigFromFilename(file.name);
+    const normalizedMime = normalizeMimeType(file.type);
+    const isMimeAllowed = Boolean(
+        formatConfig && (!normalizedMime || formatConfig.mimeTypes.has(normalizedMime))
+    );
 
-    if (!isPdfExtension || !isPdfMime) {
+    if (!formatConfig || !isMimeAllowed) {
         selectedPdfFile = null;
+        renderSelectedFileTypeBadge(null);
         fileBar.hidden = true;
         uploadBtn.disabled = true;
-        setUploadStatus("error", "Invalid file type. Please select a PDF (.pdf) file.");
+        setUploadStatus(
+            "error",
+            "Unsupported file type. Please select a PDF (.pdf), Word (.docx), PowerPoint (.pptx), or Text (.txt) file."
+        );
         return;
     }
 
     if (file.size === 0) {
         selectedPdfFile = null;
+        renderSelectedFileTypeBadge(null);
         fileBar.hidden = true;
         uploadBtn.disabled = true;
-        setUploadStatus("error", "The selected PDF file is empty (0 bytes).");
+        setUploadStatus("error", `The selected ${formatConfig.label} file is empty (0 bytes).`);
         return;
     }
 
     if (file.size > MAX_FILE_SIZE_BYTES) {
         selectedPdfFile = null;
+        renderSelectedFileTypeBadge(null);
         fileBar.hidden = true;
         uploadBtn.disabled = true;
         setUploadStatus(
@@ -365,6 +540,7 @@ function setSelectedFile(file) {
     }
 
     selectedPdfFile = file;
+    renderSelectedFileTypeBadge(formatConfig.fileType);
     fileNameEl.textContent = file.name;
     fileSizeEl.textContent = formatFileSize(file.size);
     fileBar.hidden = false;
@@ -377,26 +553,82 @@ function setSelectedFile(file) {
 function renderExtractionResults(data) {
     const resultsCard = document.getElementById("extraction-results");
     const subtitleEl = document.getElementById("results-subtitle");
+    const statusBadgeEl = document.getElementById("result-status-badge");
     const filenameEl = document.getElementById("result-filename");
+    const fileTypeEl = document.getElementById("result-file-type");
+    const unitsLabelEl = document.getElementById("result-units-label");
     const pagesEl = document.getElementById("result-pages");
     const charsEl = document.getElementById("result-chars");
+    const wordsEl = document.getElementById("result-words");
     const previewEl = document.getElementById("extracted-text-preview");
     const copyBtn = document.getElementById("copy-text-btn");
 
-    filenameEl.textContent = data.filename ?? "document.pdf";
-    pagesEl.textContent = String(data.total_pages ?? 0);
-    charsEl.textContent = (data.extracted_character_count ?? 0).toLocaleString();
+    const fileType = String(data.file_type || "pdf").trim().toLowerCase();
+    const formatConfig = getFormatConfigByType(fileType);
+    const totalUnits = Number(data.total_pages_or_slides ?? data.total_pages ?? 0);
+    const charCount = Number(data.character_count ?? data.extracted_character_count ?? 0);
+    const wordCount = Number(data.word_count ?? 0);
+    const extractionStatus = String(
+        data.extraction_status || (data.success ? "success" : "empty")
+    ).trim().toLowerCase();
+    const warnings = Array.isArray(data.extraction_warnings)
+        ? data.extraction_warnings.map((w) => String(w || "").trim()).filter(Boolean)
+        : [];
+    const displayFilename = data.filename || `study_material${formatConfig.extension}`;
+    const unitSummary = formatExtractionUnits(formatConfig.fileType, totalUnits);
+
+    if (filenameEl) {
+        filenameEl.textContent = displayFilename;
+    }
+    if (fileTypeEl) {
+        fileTypeEl.textContent = formatConfig.label;
+    }
+    if (unitsLabelEl) {
+        unitsLabelEl.textContent = formatConfig.statLabel;
+    }
+    if (pagesEl) {
+        pagesEl.textContent = String(totalUnits);
+    }
+    if (charsEl) {
+        charsEl.textContent = charCount.toLocaleString();
+    }
+    if (wordsEl) {
+        wordsEl.textContent = wordCount.toLocaleString();
+    }
+
+    if (statusBadgeEl) {
+        statusBadgeEl.hidden = false;
+        if (extractionStatus === "partial") {
+            statusBadgeEl.className = "badge badge-warning";
+            statusBadgeEl.textContent = "Partial Extraction";
+        } else if (data.success && extractionStatus === "success") {
+            statusBadgeEl.className = "badge badge-success";
+            statusBadgeEl.textContent = "Extracted";
+        } else {
+            statusBadgeEl.className = "badge badge-warning";
+            statusBadgeEl.textContent = "No Extractable Text";
+        }
+    }
+
+    renderExtractionWarnings(warnings);
 
     if (data.success && data.extracted_text) {
-        subtitleEl.textContent = "Text extracted cleanly from your PDF";
+        subtitleEl.textContent =
+            extractionStatus === "partial"
+                ? `Text partially extracted from your ${formatConfig.label} document`
+                : `Text extracted cleanly from your ${formatConfig.label} document`;
         previewEl.textContent = data.extracted_text;
         copyBtn.disabled = false;
 
         if (data.upload_id) {
             uploadState.uploadId = data.upload_id;
-            uploadState.filename = data.filename ?? "document.pdf";
-            uploadState.totalPages = Number(data.total_pages ?? 0);
-            uploadState.extractedCharacterCount = Number(data.extracted_character_count ?? 0);
+            uploadState.filename = displayFilename;
+            uploadState.fileType = formatConfig.fileType;
+            uploadState.totalPages = totalUnits;
+            uploadState.extractedCharacterCount = charCount;
+            uploadState.wordCount = wordCount;
+            uploadState.extractionStatus = extractionStatus;
+            uploadState.extractionWarnings = warnings;
             uploadState.expiresAt = data.upload_expires_at ?? null;
             pendingAiRequest = { requestId: null, signature: null };
         } else {
@@ -404,20 +636,34 @@ function renderExtractionResults(data) {
         }
 
         syncExamModeUi();
-        setUploadStatus(
-            "success",
-            `${data.filename ?? "PDF"} (${data.total_pages ?? 0} page(s)) extracted and ready for AI Mode.`
-        );
+        renderExtractionAdvisory(charCount, formatConfig.fileType, Boolean(data.upload_id));
+
+        if (data.upload_id) {
+            const statusTone = extractionStatus === "partial" || warnings.length > 0 ? "warning" : "success";
+            const statusSuffix = extractionStatus === "partial"
+                ? "partially extracted with warnings; available for AI Mode."
+                : "extracted and ready for AI Mode.";
+            setUploadStatus(
+                statusTone,
+                `${displayFilename} (${formatConfig.label} · ${unitSummary}) ${statusSuffix}`
+            );
+        } else {
+            setUploadStatus(
+                "warning",
+                data.message || `${displayFilename} extracted, but no AI upload session was created.`
+            );
+        }
     } else {
         clearUploadState();
-        subtitleEl.textContent = "PDF opened, but no readable text was found";
+        renderExtractionAdvisory(0, formatConfig.fileType, false);
+        subtitleEl.textContent = `${formatConfig.label} opened, but no readable text was found`;
         previewEl.textContent =
             data.message ||
-            "No extractable text was found in this PDF. It may be blank or scanned as images.";
+            `No extractable text was found in this ${formatConfig.label} file.`;
         copyBtn.disabled = true;
         setUploadStatus(
             "warning",
-            data.message || "No extractable text found in the uploaded PDF."
+            data.message || `No extractable text found in the uploaded ${formatConfig.label} document.`
         );
     }
 
@@ -447,7 +693,7 @@ function setUploadingState(active) {
 }
 
 /**
- * Upload the selected PDF to POST /api/upload and handle the JSON response.
+ * Upload the selected study document to POST /api/upload and handle the JSON response.
  */
 async function handlePdfUpload() {
     if (isUploading || !selectedPdfFile) {
@@ -469,7 +715,7 @@ async function handlePdfUpload() {
                 body: formData,
             });
         } catch {
-            throw new Error("Network error while uploading the PDF. Please check your connection.");
+            throw new Error("Network error while uploading the document. Please check your connection.");
         }
 
         let payload = null;
@@ -489,7 +735,7 @@ async function handlePdfUpload() {
 
         renderExtractionResults(payload);
     } catch (error) {
-        setUploadStatus("error", error.message || "An error occurred while uploading the PDF.");
+        setUploadStatus("error", error.message || "An error occurred while uploading the document.");
     } finally {
         setUploadingState(false);
     }
@@ -2191,16 +2437,11 @@ function syncExamModeUi() {
     const modeNotice = document.getElementById("exam-mode-notice");
 
     if (isUploadExpired()) {
-        uploadState.uploadId = null;
-        uploadState.filename = null;
-        uploadState.totalPages = 0;
-        uploadState.extractedCharacterCount = 0;
-        uploadState.expiresAt = null;
-        pendingAiRequest = { requestId: null, signature: null };
+        resetUploadStateFields();
         if (selectedExamMode === "ai") {
             setExamStatus(
                 "error",
-                "Your uploaded PDF session has expired. Please upload the PDF again to use AI Mode."
+                "Your uploaded study material session has expired. Please upload your document again to use AI Mode."
             );
         }
     }
@@ -2229,20 +2470,29 @@ function syncExamModeUi() {
         aiRadio.checked = selectedExamMode === "ai";
     }
 
+    const activeFormatLabel = uploadState.fileType
+        ? getFormatConfigByType(uploadState.fileType).label
+        : "Document";
+    const activeUnitSummary = formatExtractionUnits(uploadState.fileType, uploadState.totalPages);
+
     if (aiNoteEl) {
         if (hasValidUpload) {
-            aiNoteEl.textContent = `Ready: ${uploadState.filename} (${uploadState.totalPages} page(s))`;
+            aiNoteEl.textContent = `Ready: ${uploadState.filename} (${activeFormatLabel} · ${activeUnitSummary})`;
         } else {
-            aiNoteEl.textContent = "Upload a PDF above to enable AI Mode.";
+            aiNoteEl.textContent = "Upload a PDF, DOCX, PPTX, or TXT file above to enable AI Mode.";
         }
     }
 
     if (aiContextEl && aiContextTextEl) {
         if (hasValidUpload) {
             aiContextEl.hidden = false;
+            const exceedsAiLimit = uploadState.extractedCharacterCount > AI_MAX_INPUT_CHARS;
+            const limitSuffix = exceedsAiLimit
+                ? ` · Exceeds ${AI_MAX_INPUT_CHARS.toLocaleString()}-char AI limit`
+                : "";
             aiContextTextEl.textContent =
-                `Uploaded PDF: ${uploadState.filename} · ${uploadState.totalPages} page(s) · ` +
-                `${uploadState.extractedCharacterCount.toLocaleString()} chars`;
+                `Uploaded ${activeFormatLabel}: ${uploadState.filename} · ${activeUnitSummary} · ` +
+                `${uploadState.extractedCharacterCount.toLocaleString()} chars (${uploadState.wordCount.toLocaleString()} words)${limitSuffix}`;
         } else {
             aiContextEl.hidden = true;
             aiContextTextEl.textContent = "";
@@ -2273,8 +2523,8 @@ function syncExamModeUi() {
 
         if (isAiSelected) {
             const docDetail = hasValidUpload
-                ? ` from your uploaded PDF (${uploadState.filename}, ${uploadState.totalPages} page(s)).`
-                : " once a PDF document is uploaded above (current upload missing or expired).";
+                ? ` from your uploaded ${activeFormatLabel} (${uploadState.filename}, ${activeUnitSummary}).`
+                : " once a supported study document is uploaded above (current upload missing or expired).";
             modeNotice.appendChild(
                 document.createTextNode(
                     `Examination questions will be generated by Gemini AI strictly${docDetail}`
@@ -2283,7 +2533,7 @@ function syncExamModeUi() {
         } else {
             modeNotice.appendChild(
                 document.createTextNode(
-                    "Examination questions are loaded from the built-in demo question bank. They are not generated from your uploaded PDF."
+                    "Examination questions are loaded from the built-in demo question bank. They are not generated from your uploaded study material."
                 )
             );
         }
@@ -3061,7 +3311,7 @@ function formatExamStartError(statusCode, rawDetail, mode) {
     if (mode === "ai") {
         if (statusCode === 410 || lower.includes("expired")) {
             clearUploadState();
-            return "Your uploaded PDF session has expired. Please upload the PDF again before starting an AI examination.";
+            return "Your uploaded study material session has expired. Please upload your document again before starting an AI examination.";
         }
         if (
             statusCode === 404
@@ -3069,14 +3319,21 @@ function formatExamStartError(statusCode, rawDetail, mode) {
         ) {
             clearUploadState();
             return detail
-                ? `${detail} Please upload the PDF again.`
-                : "Your uploaded PDF could not be found. Please upload the PDF again.";
+                ? `${detail} Please upload your document again.`
+                : "Your uploaded study material could not be found. Please upload your document again.";
         }
         if (statusCode === 429 || lower.includes("quota") || lower.includes("rate limit")) {
             return "Gemini API quota or rate limit exceeded. Please wait a moment and try again.";
         }
-        if (statusCode === 504 || lower.includes("timed out") || lower.includes("timeout")) {
+        if (
+            (statusCode === 504 && !lower.includes("network error while connecting"))
+            || lower.includes("timed out")
+            || lower.includes("timeout")
+        ) {
             return "Gemini AI request timed out while generating your examination. Please try again.";
+        }
+        if (statusCode === 504) {
+            return detail || "Network error while connecting to the Gemini API. Please try again.";
         }
         if (
             statusCode === 502
@@ -3113,14 +3370,14 @@ async function handleStartExamination() {
             clearUploadState();
             setExamStatus(
                 "error",
-                "Your uploaded PDF session has expired. Please upload the PDF again before starting an AI examination."
+                "Your uploaded study material session has expired. Please upload your document again before starting an AI examination."
             );
             return;
         }
         if (!uploadState.uploadId) {
             setExamStatus(
                 "error",
-                "No uploaded PDF is available. Please upload a PDF above before starting an AI examination."
+                "No uploaded study document is available. Please upload a PDF, DOCX, PPTX, or TXT file above before starting an AI examination."
             );
             return;
         }
@@ -3269,7 +3526,7 @@ function initializeExaminationInterface() {
                     syncExamModeUi();
                     setExamStatus(
                         "error",
-                        "Upload a PDF above to enable AI Mode."
+                        "Upload a PDF, DOCX, PPTX, or TXT document above to enable AI Mode."
                     );
                     return;
                 }

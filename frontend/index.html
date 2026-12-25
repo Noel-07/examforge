@@ -26,7 +26,7 @@
                 </a>
                 <a href="#pdf-upload" class="nav-link" data-section="pdf-upload">
                     <span class="nav-dot" aria-hidden="true"></span>
-                    PDF Extraction
+                    Study Material
                 </a>
                 <a href="#question-preview" class="nav-link" data-section="question-preview">
                     <span class="nav-dot" aria-hidden="true"></span>
@@ -107,9 +107,9 @@
                 <section class="onboarding-panel" id="onboarding-panel" hidden>
                     <div class="panel-header">
                         <div>
-                            <h2 class="section-title">Stage 2 Workspace Ready</h2>
+                            <h2 class="section-title">Study Workspace Ready</h2>
                             <p class="section-subtitle">
-                                Upload a PDF lecture note or syllabus below to extract its readable text.
+                                Upload a PDF, Word (.docx), PowerPoint (.pptx), or plain text (.txt) study file below to extract its readable content.
                             </p>
                         </div>
                         <button type="button" class="btn-close" id="close-onboarding-btn" aria-label="Dismiss panel">
@@ -118,28 +118,28 @@
                     </div>
                     <ol class="checklist">
                         <li>
-                            <strong>PDF Upload &amp; Extraction:</strong> Select or drop a PDF (up to 10 MB) to extract text via PyMuPDF.
+                            <strong>Universal Document Upload:</strong> Select or drop a PDF, DOCX, PPTX, or TXT file (up to 10 MB) to extract structured study text.
                         </li>
                         <li>
                             <strong>Health Endpoint:</strong> Live diagnostic JSON available at <code>/api/health</code>.
                         </li>
                         <li>
-                            <strong>Next Stages:</strong> AI question generation and analytics will build on extracted text in future stages.
+                            <strong>AI &amp; Demo Exams:</strong> Start a timed examination in Demo Mode or generate custom questions with Gemini AI from your uploaded material.
                         </li>
                     </ol>
                 </section>
 
-                <!-- PDF Upload & Extraction Section -->
+                <!-- Study Material Upload & Extraction Section -->
                 <section class="upload-section" id="pdf-upload">
                     <article class="card">
                         <div class="card-header">
                             <div>
-                                <h2 class="card-title">PDF Study Material Upload</h2>
+                                <h2 class="card-title">Study Material Upload</h2>
                                 <p class="card-subtitle">
-                                    Upload lecture notes, textbooks, or syllabi (PDF only, max 10 MB)
+                                    Upload lecture notes, textbooks, slide decks, or syllabi (PDF, DOCX, PPTX, TXT · max 10 MB)
                                 </p>
                             </div>
-                            <span class="badge badge-primary">Stage 2 Active</span>
+                            <span class="badge badge-primary">Universal Upload</span>
                         </div>
 
                         <div
@@ -147,23 +147,29 @@
                             id="drop-zone"
                             tabindex="0"
                             role="button"
-                            aria-label="Select or drag and drop a PDF file"
+                            aria-label="Select or drag and drop a PDF, DOCX, PPTX, or TXT file"
                         >
                             <input
                                 type="file"
                                 id="pdf-file-input"
-                                accept=".pdf,application/pdf"
+                                accept=".pdf,.docx,.pptx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain"
                                 hidden
                             >
-                            <div class="drop-zone-icon" aria-hidden="true">PDF</div>
+                            <div class="drop-zone-formats" aria-hidden="true">
+                                <span class="format-pill format-pdf">PDF</span>
+                                <span class="format-pill format-docx">DOCX</span>
+                                <span class="format-pill format-pptx">PPTX</span>
+                                <span class="format-pill format-txt">TXT</span>
+                            </div>
                             <p class="drop-zone-title">
-                                Drag and drop your PDF here, or <span class="drop-zone-link">browse your device</span>
+                                Drag and drop your study document here, or <span class="drop-zone-link">browse your device</span>
                             </p>
-                            <p class="drop-zone-hint">Accepted format: .pdf · Maximum file size: 10 MB</p>
+                            <p class="drop-zone-hint">Accepted formats: .pdf, .docx, .pptx, .txt · Maximum file size: 10 MB</p>
                         </div>
 
                         <div class="selected-file-bar" id="selected-file-bar" hidden>
                             <div class="selected-file-meta">
+                                <span class="format-pill" id="selected-file-type-badge" hidden></span>
                                 <span class="selected-file-name" id="selected-file-name"></span>
                                 <span class="selected-file-size" id="selected-file-size"></span>
                             </div>
@@ -178,7 +184,7 @@
 
                         <div class="upload-progress" id="upload-progress" hidden role="status" aria-live="polite">
                             <span class="spinner" aria-hidden="true"></span>
-                            <span id="upload-progress-text">Uploading PDF and extracting text...</span>
+                            <span id="upload-progress-text">Uploading document and extracting text...</span>
                         </div>
 
                         <div class="upload-status" id="upload-status" hidden role="status" aria-live="polite"></div>
@@ -191,9 +197,12 @@
                                 <h2 class="card-title">Extracted Text Preview</h2>
                                 <p class="card-subtitle" id="results-subtitle">Document extraction summary</p>
                             </div>
-                            <button type="button" class="btn btn-secondary btn-sm" id="copy-text-btn">
-                                Copy Text
-                            </button>
+                            <div class="card-header-actions">
+                                <span class="badge badge-neutral" id="result-status-badge" hidden></span>
+                                <button type="button" class="btn btn-secondary btn-sm" id="copy-text-btn">
+                                    Copy Text
+                                </button>
+                            </div>
                         </div>
 
                         <div class="results-stats">
@@ -202,14 +211,25 @@
                                 <span class="stat-value" id="result-filename">—</span>
                             </div>
                             <div class="stat-box">
-                                <span class="stat-label">Total Pages</span>
+                                <span class="stat-label">Format</span>
+                                <span class="stat-value" id="result-file-type">—</span>
+                            </div>
+                            <div class="stat-box">
+                                <span class="stat-label" id="result-units-label">Pages / Slides</span>
                                 <span class="stat-value" id="result-pages">—</span>
                             </div>
                             <div class="stat-box">
-                                <span class="stat-label">Extracted Characters</span>
+                                <span class="stat-label">Characters</span>
                                 <span class="stat-value" id="result-chars">—</span>
                             </div>
+                            <div class="stat-box">
+                                <span class="stat-label">Words</span>
+                                <span class="stat-value" id="result-words">—</span>
+                            </div>
                         </div>
+
+                        <div class="extraction-warnings" id="extraction-warnings" hidden role="status" aria-live="polite"></div>
+                        <div class="upload-status is-warning extraction-advisory" id="extraction-advisory" hidden role="status" aria-live="polite"></div>
 
                         <pre class="text-preview" id="extracted-text-preview"></pre>
                     </article>
@@ -222,14 +242,14 @@
                             <div>
                                 <h2 class="card-title">Examination Workspace</h2>
                                 <p class="card-subtitle">
-                                    Configure and take a timed multiple-choice examination using Demo Mode or Gemini AI from your uploaded PDF
+                                    Configure and take a timed multiple-choice examination using Demo Mode or Gemini AI from your uploaded study material
                                 </p>
                             </div>
                             <span class="badge badge-demo" id="exam-mode-badge">DEMO MODE</span>
                         </div>
 
                         <div class="demo-notice" id="exam-mode-notice" role="note">
-                            <strong>DEMO MODE:</strong> Examination questions are loaded from the built-in demo question bank. They are <strong>not</strong> generated from your uploaded PDF.
+                            <strong>DEMO MODE:</strong> Examination questions are loaded from the built-in demo question bank. They are <strong>not</strong> generated from your uploaded study material.
                         </div>
 
                         <!-- 1. Exam Setup Panel -->
@@ -252,7 +272,7 @@
                                                 <span class="badge badge-demo">Sample Bank</span>
                                             </div>
                                             <p class="mode-card-desc">
-                                                Uses the built-in demo question bank. No uploaded PDF required.
+                                                Uses the built-in demo question bank. No uploaded document required.
                                             </p>
                                         </div>
                                     </label>
@@ -272,10 +292,10 @@
                                                 <span class="badge badge-ai">Gemini AI</span>
                                             </div>
                                             <p class="mode-card-desc">
-                                                Generates unique questions strictly from your uploaded PDF.
+                                                Generates unique questions strictly from your uploaded study material.
                                             </p>
                                             <p class="mode-card-meta" id="ai-mode-status-note">
-                                                Upload a PDF above to enable AI Mode.
+                                                Upload a PDF, DOCX, PPTX, or TXT document above to enable AI Mode.
                                             </p>
                                         </div>
                                     </label>
@@ -283,7 +303,7 @@
                             </div>
 
                             <div class="ai-upload-context" id="ai-upload-context" hidden>
-                                <span class="badge badge-success">PDF Ready</span>
+                                <span class="badge badge-success" id="ai-upload-ready-badge">Material Ready</span>
                                 <span id="ai-upload-context-text"></span>
                             </div>
 
@@ -880,7 +900,7 @@
                                 <span class="badge badge-success">Active</span>
                             </div>
                             <p class="card-copy">
-                                PDF upload and PyMuPDF text extraction are active via <code>POST /api/upload</code>.
+                                Universal study document upload and text extraction for PDF, DOCX, PPTX, and TXT files are active via <code>POST /api/upload</code>.
                             </p>
                         </article>
 

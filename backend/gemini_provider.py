@@ -10,6 +10,8 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
+import time
 from typing import Any, Callable, Mapping, Sequence
 import uuid
 
@@ -32,12 +34,16 @@ logger = logging.getLogger("examforge.gemini")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_THINKING_LEVEL = "low"
+ALLOWED_THINKING_LEVELS = frozenset({"low", "medium", "high", "xhigh"})
 MIN_SOURCE_CHARS = 50
 MIN_SOURCE_WORDS = 8
 MAX_SOURCE_CHARS = 30000
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_TIMEOUT_SECONDS = 90.0
+MAX_EXCLUDED_STEMS_IN_PROMPT = 45
 TRANSIENT_SERVER_RETRY_STATUS_CODES = [500, 502, 503, 504]
+_CONTROL_WS_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
 
 SYSTEM_INSTRUCTION = (
     "You are an academic assessment generator for college-level examinations. "
@@ -115,6 +121,7 @@ class GeminiQuestionProvider(QuestionProvider):
         client_factory: Callable[[str], Any] | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout_seconds: float | None = None,
+        thinking_level: str | None = None,
     ) -> None:
         self._default_source_text = source_text
         self._default_difficulty = difficulty
@@ -122,17 +129,23 @@ class GeminiQuestionProvider(QuestionProvider):
         self._explicit_api_key = api_key
         self._explicit_model_name = model_name
         self._explicit_timeout_seconds = timeout_seconds
+        self._explicit_thinking_level = thinking_level
         self._injected_client = client
         self._client_factory = client_factory or self._default_client_factory
         self._max_retries = max(0, int(max_retries))
 
-        self._api_key, self._model_name, self._timeout_seconds = self._resolve_configuration()
+        (
+            self._api_key,
+            self._model_name,
+            self._timeout_seconds,
+            self._thinking_level,
+        ) = self._resolve_configuration()
 
     @staticmethod
     def _default_client_factory(api_key: str) -> Any:
-        # Limit SDK transport retries to transient 5xx server errors; avoid retrying
-        # quota (429), auth (401/403), or client/timeout errors unnecessarily.
-        return genai.Client(
+        # Limit SDK retries to transient 5xx responses and disable retrying
+        # connection/timeout exceptions so a 90s ReadTimeout is not doubled to 180s.
+        client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
                 retry_options=types.HttpRetryOptions(
@@ -141,6 +154,11 @@ class GeminiQuestionProvider(QuestionProvider):
                 )
             ),
         )
+        sdk_cfg = getattr(getattr(client, "interactions", None), "sdk_configuration", None)
+        retry_cfg = getattr(sdk_cfg, "retry_config", None)
+        if retry_cfg is not None and hasattr(retry_cfg, "retry_connection_errors"):
+            retry_cfg.retry_connection_errors = False
+        return client
 
     @property
     def model_name(self) -> str:
@@ -150,8 +168,12 @@ class GeminiQuestionProvider(QuestionProvider):
     def timeout_seconds(self) -> float:
         return self._timeout_seconds
 
-    def _resolve_configuration(self) -> tuple[str, str, float]:
-        """Load API key, model, and timeout safely from explicit args or project-root .env."""
+    @property
+    def thinking_level(self) -> str:
+        return self._thinking_level
+
+    def _resolve_configuration(self) -> tuple[str, str, float, str]:
+        """Load API key, model, timeout, and thinking level from args or project-root .env."""
         if self._env_file.is_file():
             load_dotenv(dotenv_path=self._env_file, override=False)
 
@@ -190,13 +212,29 @@ class GeminiQuestionProvider(QuestionProvider):
                     status_code=500,
                 )
 
+        raw_thinking = (
+            self._explicit_thinking_level
+            if self._explicit_thinking_level is not None
+            else os.getenv("GEMINI_THINKING_LEVEL")
+        )
+        if raw_thinking is None or (isinstance(raw_thinking, str) and not raw_thinking.strip()):
+            thinking_level = DEFAULT_GEMINI_THINKING_LEVEL
+        else:
+            thinking_level = str(raw_thinking).strip().lower()
+            if thinking_level not in ALLOWED_THINKING_LEVELS:
+                raise QuestionEngineError(
+                    f"Invalid GEMINI_THINKING_LEVEL '{raw_thinking}'. "
+                    f"Allowed: {sorted(ALLOWED_THINKING_LEVELS)}.",
+                    status_code=500,
+                )
+
         if not api_key:
             raise QuestionEngineError(
                 "GEMINI_API_KEY is missing. Configure a valid key in the project-root .env file.",
                 status_code=500,
             )
 
-        return api_key, model_name, timeout_seconds
+        return api_key, model_name, timeout_seconds, thinking_level
 
     @staticmethod
     def _validate_request(
@@ -237,12 +275,83 @@ class GeminiQuestionProvider(QuestionProvider):
         return cleaned_source, normalized_difficulty
 
     @staticmethod
-    def _build_prompt(count: int, source_text: str, difficulty: str) -> str:
+    def _sanitize_hint(raw_text: object, max_len: int = 220) -> str:
+        cleaned = _CONTROL_WS_RE.sub(" ", str(raw_text or "")).strip()
+        cleaned = cleaned.replace("<", "(").replace(">", ")")
+        return cleaned[:max_len].strip()
+
+    @classmethod
+    def _build_prompt(
+        cls,
+        count: int,
+        source_text: str,
+        difficulty: str,
+        excluded_prompts: Sequence[str] | None = None,
+        topic_counts: Mapping[str, int] | None = None,
+        preferred_topics: Sequence[str] | None = None,
+        batch_number: int | None = None,
+        total_batches: int | None = None,
+    ) -> str:
         difficulty_guidance = (
             "a balanced mix of easy and medium difficulty"
             if difficulty == "mixed"
             else f"'{difficulty}' difficulty"
         )
+        guidance_sections: list[str] = []
+
+        if batch_number is not None and total_batches is not None:
+            guidance_sections.append(
+                f"Batch context: This is batch {batch_number} of {total_batches}."
+            )
+
+        clean_excluded = [
+            cls._sanitize_hint(stem)
+            for stem in (excluded_prompts or ())
+            if cls._sanitize_hint(stem)
+        ][:MAX_EXCLUDED_STEMS_IN_PROMPT]
+        if clean_excluded:
+            excluded_lines = "\n".join(f"- {stem}" for stem in clean_excluded)
+            guidance_sections.append(
+                "Avoid repeating, rephrasing, or testing the exact same concept as any of "
+                f"these previously generated questions:\n{excluded_lines}"
+            )
+
+        clean_topics: list[str] = []
+        if topic_counts:
+            for topic_name, topic_total in list(topic_counts.items())[:25]:
+                safe_topic = cls._sanitize_hint(topic_name, max_len=80)
+                if safe_topic and isinstance(topic_total, int) and topic_total > 0:
+                    clean_topics.append(f"{safe_topic} ({topic_total})")
+        clean_preferred = [
+            cls._sanitize_hint(t, max_len=80)
+            for t in (preferred_topics or ())
+            if cls._sanitize_hint(t, max_len=80)
+        ][:12]
+
+        if clean_topics or clean_preferred:
+            coverage_parts: list[str] = []
+            if clean_topics:
+                coverage_parts.append(
+                    "Topics already covered so far: " + ", ".join(clean_topics) + "."
+                )
+            if clean_preferred:
+                coverage_parts.append(
+                    "Prioritize under-represented or distinct subtopics such as: "
+                    + ", ".join(clean_preferred)
+                    + "."
+                )
+            else:
+                coverage_parts.append(
+                    "Balance coverage across different sections and subtopics present in <study_material>."
+                )
+            guidance_sections.append(" ".join(coverage_parts))
+
+        extra_block = ""
+        if guidance_sections:
+            extra_block = (
+                "\n\nBatch diversity guidance:\n" + "\n\n".join(guidance_sections)
+            )
+
         return (
             f"Generate exactly {count} unique multiple-choice question(s) at {difficulty_guidance} "
             "based solely on the study material below.\n"
@@ -250,7 +359,8 @@ class GeminiQuestionProvider(QuestionProvider):
             "- Every question, option, correct_answer, and explanation must be grounded in the text.\n"
             "- Provide exactly 4 distinct answer options per question.\n"
             "- 'correct_answer' must be copied verbatim from one of the 4 'options'.\n"
-            "- Set 'difficulty' to 'easy', 'medium', or 'hard'.\n\n"
+            "- Set 'difficulty' to 'easy', 'medium', or 'hard'."
+            f"{extra_block}\n\n"
             "<study_material>\n"
             f"{source_text}\n"
             "</study_material>"
@@ -378,11 +488,13 @@ class GeminiQuestionProvider(QuestionProvider):
             client = self._client_factory(self._api_key)
             owns_client = True
 
+        started_at = time.perf_counter()
         try:
             interaction = client.interactions.create(
                 model=self._model_name,
                 system_instruction=SYSTEM_INSTRUCTION,
                 input=prompt,
+                generation_config={"thinking_level": self._thinking_level},
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
@@ -390,6 +502,13 @@ class GeminiQuestionProvider(QuestionProvider):
                 },
                 store=False,
                 timeout=self._timeout_seconds,
+            )
+            elapsed_s = time.perf_counter() - started_at
+            logger.info(
+                "Gemini API response received (model=%s, thinking_level=%s, elapsed=%.2fs)",
+                self._model_name,
+                self._thinking_level,
+                elapsed_s,
             )
             return getattr(interaction, "output_text", None)
         except (errors.APIError, interactions_errors.APIError) as exc:
@@ -433,6 +552,12 @@ class GeminiQuestionProvider(QuestionProvider):
         count: int,
         source_text: str | None = None,
         difficulty: str | None = None,
+        *,
+        excluded_prompts: Sequence[str] | None = None,
+        topic_counts: Mapping[str, int] | None = None,
+        preferred_topics: Sequence[str] | None = None,
+        batch_number: int | None = None,
+        total_batches: int | None = None,
     ) -> QuestionBatchResult:
         """Generate `count` validated, non-duplicate MCQs from study material."""
         effective_source = source_text if source_text is not None else self._default_source_text
@@ -443,7 +568,16 @@ class GeminiQuestionProvider(QuestionProvider):
             source_text=effective_source,
             difficulty=effective_difficulty,
         )
-        prompt = self._build_prompt(count, cleaned_source, normalized_difficulty)
+        prompt = self._build_prompt(
+            count,
+            cleaned_source,
+            normalized_difficulty,
+            excluded_prompts=excluded_prompts,
+            topic_counts=topic_counts,
+            preferred_topics=preferred_topics,
+            batch_number=batch_number,
+            total_batches=total_batches,
+        )
 
         last_validation_error: QuestionEngineError | None = None
         total_attempts = 1 + self._max_retries

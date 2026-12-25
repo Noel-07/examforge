@@ -1,14 +1,16 @@
-"""Temporary in-memory server-side storage for extracted PDF uploads (Stage 7.3).
+"""Temporary in-memory server-side storage for extracted document uploads.
 
-Retains extracted PDF text and metadata on the backend under an unpredictable
-`upload_id` so AI question generation can reference uploaded study material
-without trusting client-supplied `source_text`.
+Retains an extracted `StudyMaterial` and upload metadata on the backend under an
+unpredictable `upload_id` so AI question generation can reference uploaded study
+material without trusting client-supplied `source_text`.
 
-MVP Limitations:
+Single-Process MVP Limitations:
 - Stored in process memory only (not shared across multiple worker processes and
   cleared if the server restarts).
 - Entries automatically expire after `ttl_seconds` and oldest entries are evicted
   when storage capacity limits (`max_entries` or `max_total_chars`) are reached.
+- `StudyMaterial` is stored once per `StoredUploadRecord` without duplicating
+  large `extracted_text` copies on separate record fields.
 """
 
 from collections import OrderedDict
@@ -20,6 +22,7 @@ import secrets
 from threading import Lock
 
 from backend.database import DEFAULT_USER_SCOPE
+from backend.document_models import StudyMaterial
 from backend.pdf_processor import PDFExtractionResult
 
 logger = logging.getLogger("examforge.upload_store")
@@ -43,16 +46,65 @@ class UploadStoreError(Exception):
 
 @dataclass(frozen=True)
 class StoredUploadRecord:
-    """Server-side upload snapshot associated with an unpredictable upload_id."""
+    """Server-side upload snapshot associated with an unpredictable upload_id.
+
+    Holds a single `StudyMaterial` instance and exposes lightweight property
+    accessors so extracted text is never duplicated in memory.
+    """
 
     upload_id: str
     user_scope: str
-    filename: str
-    total_pages: int
-    extracted_text: str
-    extracted_character_count: int
+    study_material: StudyMaterial
     created_at: datetime
     expires_at: datetime
+
+    @property
+    def material_id(self) -> str:
+        return self.study_material.material_id
+
+    @property
+    def filename(self) -> str:
+        return self.study_material.original_filename
+
+    @property
+    def file_type(self) -> str:
+        return self.study_material.file_type
+
+    @property
+    def file_size(self) -> int:
+        return self.study_material.file_size
+
+    @property
+    def total_pages_or_slides(self) -> int:
+        return self.study_material.total_pages_or_slides
+
+    @property
+    def total_pages(self) -> int:
+        return self.study_material.total_pages_or_slides
+
+    @property
+    def extracted_text(self) -> str:
+        return self.study_material.extracted_text
+
+    @property
+    def extracted_character_count(self) -> int:
+        return self.study_material.character_count
+
+    @property
+    def character_count(self) -> int:
+        return self.study_material.character_count
+
+    @property
+    def word_count(self) -> int:
+        return self.study_material.word_count
+
+    @property
+    def extraction_status(self) -> str:
+        return self.study_material.extraction_status
+
+    @property
+    def extraction_warnings(self) -> tuple[str, ...]:
+        return self.study_material.extraction_warnings
 
 
 class InMemoryUploadStore:
@@ -108,22 +160,28 @@ class InMemoryUploadStore:
         with self._lock:
             return self._purge_expired_locked(current_time)
 
-    def save_upload(
+    def save_study_material(
         self,
-        extraction: PDFExtractionResult,
+        material: StudyMaterial,
         user_scope: str = DEFAULT_USER_SCOPE,
         now: datetime | None = None,
     ) -> StoredUploadRecord:
-        """Store extracted PDF text and metadata under a fresh unpredictable upload_id."""
-        if not isinstance(extraction, PDFExtractionResult) or not extraction.success:
-            raise UploadStoreError("Cannot store an unsuccessful PDF extraction.", status_code=400)
+        """Store a validated StudyMaterial once under a fresh unpredictable upload_id."""
+        if not isinstance(material, StudyMaterial):
+            raise UploadStoreError("Cannot store an invalid study material object.", status_code=400)
 
-        text_length = len(extraction.extracted_text)
+        if material.extraction_status in {"empty", "failed"} or not material.extracted_text.strip():
+            raise UploadStoreError(
+                "Cannot store an empty or unsuccessful document extraction.",
+                status_code=400,
+            )
+
+        text_length = material.character_count
         effective_item_limit = min(self._max_item_chars, self._max_total_chars)
         if text_length > effective_item_limit:
             raise UploadStoreError(
-                f"Extracted PDF text ({text_length} characters) exceeds the server upload "
-                f"storage limit of {effective_item_limit} characters.",
+                f"Extracted {material.file_type.upper()} text ({text_length} characters) exceeds the "
+                f"server upload storage limit of {effective_item_limit} characters.",
                 status_code=413,
             )
 
@@ -134,10 +192,7 @@ class InMemoryUploadStore:
         record = StoredUploadRecord(
             upload_id=upload_id,
             user_scope=user_scope,
-            filename=extraction.filename,
-            total_pages=extraction.total_pages,
-            extracted_text=extraction.extracted_text,
-            extracted_character_count=extraction.extracted_character_count,
+            study_material=material,
             created_at=current_time,
             expires_at=expires_at,
         )
@@ -160,14 +215,50 @@ class InMemoryUploadStore:
             self._total_chars += text_length
 
         logger.info(
-            "Stored upload %s (file=%s, pages=%d, chars=%d, expires_at=%s).",
+            "Stored upload %s (file=%s, type=%s, units=%d, chars=%d, expires_at=%s).",
             record.upload_id,
             record.filename,
-            record.total_pages,
-            record.extracted_character_count,
+            record.file_type,
+            record.total_pages_or_slides,
+            record.character_count,
             record.expires_at.isoformat(),
         )
         return record
+
+    def save_upload(
+        self,
+        extraction: StudyMaterial | PDFExtractionResult,
+        user_scope: str = DEFAULT_USER_SCOPE,
+        now: datetime | None = None,
+    ) -> StoredUploadRecord:
+        """Store StudyMaterial or legacy PDFExtractionResult under a fresh upload_id."""
+        if isinstance(extraction, StudyMaterial):
+            return self.save_study_material(
+                material=extraction,
+                user_scope=user_scope,
+                now=now,
+            )
+
+        if not isinstance(extraction, PDFExtractionResult) or not extraction.success:
+            raise UploadStoreError("Cannot store an unsuccessful PDF extraction.", status_code=400)
+
+        material = StudyMaterial.from_extraction(
+            original_filename=extraction.filename,
+            file_type="pdf",
+            file_size=len(extraction.extracted_text.encode("utf-8")),
+            total_pages_or_slides=extraction.total_pages,
+            extracted_text=extraction.extracted_text,
+            structured_content={
+                "unit": "page",
+                "total_pages": extraction.total_pages,
+            },
+            extraction_status="success",
+        )
+        return self.save_study_material(
+            material=material,
+            user_scope=user_scope,
+            now=now,
+        )
 
     def get_upload(
         self,
@@ -185,7 +276,7 @@ class InMemoryUploadStore:
         normalized_id = upload_id.strip()
         if not UPLOAD_ID_PATTERN.fullmatch(normalized_id):
             raise UploadStoreError(
-                "Invalid upload_id format. Please upload your PDF again.",
+                "Invalid upload_id format. Please upload your document again.",
                 status_code=400,
             )
 
@@ -195,19 +286,32 @@ class InMemoryUploadStore:
 
             if normalized_id in self._expired_ids:
                 raise UploadStoreError(
-                    "The uploaded PDF session has expired. Please upload your PDF again.",
+                    "The uploaded study material session has expired. Please upload your document again.",
                     status_code=410,
                 )
 
             record = self._entries.get(normalized_id)
             if record is None or record.user_scope != user_scope:
                 raise UploadStoreError(
-                    "Uploaded PDF not found for this session. Please upload your PDF again.",
+                    "Uploaded study material not found for this session. Please upload your document again.",
                     status_code=404,
                 )
 
             self._entries.move_to_end(normalized_id)
             return record
+
+    def get_study_material(
+        self,
+        upload_id: str | None,
+        user_scope: str = DEFAULT_USER_SCOPE,
+        now: datetime | None = None,
+    ) -> StudyMaterial:
+        """Retrieve the stored StudyMaterial snapshot for a valid upload_id."""
+        return self.get_upload(
+            upload_id=upload_id,
+            user_scope=user_scope,
+            now=now,
+        ).study_material
 
     def stats(self, now: datetime | None = None) -> dict[str, int]:
         """Return current entry and character usage after purging expired items."""

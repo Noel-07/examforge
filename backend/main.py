@@ -12,7 +12,6 @@ Provides:
 """
 
 from contextlib import asynccontextmanager
-from dataclasses import asdict
 import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -25,9 +24,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.ai_question_service import AIQuestionService
 from backend.analytics import AnalyticsService
 from backend.database import DEFAULT_DB_PATH, DatabaseError, DatabaseManager
+from backend.document_models import DocumentProcessingError
+from backend.document_processor import (
+    build_upload_response_payload,
+    process_uploaded_document,
+)
 from backend.exam_store import SQLiteExamSessionStore
 from backend.grading_engine import ExamGradingError, ExamService
-from backend.pdf_processor import PDFProcessingError, process_uploaded_pdf
+from backend.pdf_processor import PDFProcessingError
 from backend.question_engine import (
     DEFAULT_QUESTION_COUNT,
     QuestionEngine,
@@ -161,21 +165,25 @@ def create_app(
             "message": "ExamForge AI backend is running.",
         }
 
-    @application.post("/api/upload", tags=["PDF"])
-    async def upload_pdf(file: UploadFile = File(...)) -> dict[str, object]:
-        """Receive a PDF file, validate it, extract and retain text, and return JSON."""
+    @application.post("/api/upload", tags=["Documents"])
+    async def upload_document(file: UploadFile = File(...)) -> dict[str, Any]:
+        """Receive a supported study document (PDF, DOCX, PPTX, TXT), extract text, and retain StudyMaterial."""
         try:
-            result = await process_uploaded_pdf(file)
-            payload = asdict(result)
-            if result.success:
-                stored_record = resolved_upload_store.save_upload(result)
-                payload["upload_id"] = stored_record.upload_id
-                payload["upload_expires_at"] = stored_record.expires_at.isoformat()
-            else:
-                payload["upload_id"] = None
-                payload["upload_expires_at"] = None
-            return payload
-        except (PDFProcessingError, UploadStoreError) as exc:
+            material = await process_uploaded_document(file)
+            if material.extraction_status in {"success", "partial"} and material.character_count > 0:
+                stored_record = resolved_upload_store.save_upload(material)
+                return build_upload_response_payload(
+                    material,
+                    upload_id=stored_record.upload_id,
+                    upload_expires_at=stored_record.expires_at.isoformat(),
+                )
+
+            return build_upload_response_payload(
+                material,
+                upload_id=None,
+                upload_expires_at=None,
+            )
+        except (DocumentProcessingError, PDFProcessingError, UploadStoreError) as exc:
             raise HTTPException(
                 status_code=exc.status_code,
                 detail=exc.message,

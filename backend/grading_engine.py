@@ -16,6 +16,7 @@ import uuid
 
 from backend.ai_question_service import AIQuestionService
 from backend.database import DEFAULT_USER_SCOPE
+from backend.document_models import StudyMaterial
 from backend.exam_store import ExamSession, ExamSessionStore, InMemoryExamSessionStore
 from backend.question_engine import DEFAULT_QUESTION_COUNT, QuestionBatchResult, QuestionEngine
 from backend.upload_store import InMemoryUploadStore
@@ -161,11 +162,19 @@ class ExamService:
                 normalized_upload_id,
                 user_scope=user_scope,
             )
-            batch = self._ai_question_service.generate_from_pdf_text(
-                extracted_text=upload_record.extracted_text,
-                question_count=question_count,
-                difficulty=difficulty,
-            )
+            study_material = getattr(upload_record, "study_material", None)
+            if isinstance(study_material, StudyMaterial):
+                batch = self._ai_question_service.generate_from_study_material(
+                    material=study_material,
+                    question_count=question_count,
+                    difficulty=difficulty,
+                )
+            else:
+                batch = self._ai_question_service.generate_from_pdf_text(
+                    extracted_text=upload_record.extracted_text,
+                    question_count=question_count,
+                    difficulty=difficulty,
+                )
         finally:
             with self._start_lock:
                 self._inflight_ai_keys.discard(inflight_key)

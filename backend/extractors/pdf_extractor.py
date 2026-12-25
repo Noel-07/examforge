@@ -58,7 +58,7 @@ class PDFExtractor(DocumentExtractor):
         warnings: list[str] = []
 
         try:
-            with pymupdf.open(file_path) as doc:
+            with pymupdf.open(stream=file_path.read_bytes(), filetype="pdf") as doc:
                 for page_idx, page in enumerate(doc, start=1):
                     page_text = page.get_text("text").strip()
                     if not page_text:
