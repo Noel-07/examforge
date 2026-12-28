@@ -191,6 +191,90 @@ class ExamService:
             )
         return batch
 
+    @staticmethod
+    def validate_duration_minutes(duration_minutes: int) -> int:
+        """Validate requested exam duration in minutes."""
+        if (
+            isinstance(duration_minutes, bool)
+            or not isinstance(duration_minutes, int)
+            or duration_minutes < MIN_DURATION_MINUTES
+            or duration_minutes > MAX_DURATION_MINUTES
+        ):
+            raise ExamGradingError(
+                f"Exam duration must be between {MIN_DURATION_MINUTES} and {MAX_DURATION_MINUTES} minutes.",
+                status_code=400,
+            )
+        return duration_minutes
+
+    def build_exam_session(
+        self,
+        batch: QuestionBatchResult,
+        duration_minutes: int = 10,
+        user_scope: str = DEFAULT_USER_SCOPE,
+        upload_id: str | None = None,
+        now: datetime | None = None,
+    ) -> tuple[ExamSession, dict[str, Any]]:
+        """Construct an ExamSession and client-safe response payload without persisting yet."""
+        validated_duration = self.validate_duration_minutes(duration_minutes)
+        if not isinstance(batch, QuestionBatchResult) or not batch.questions:
+            raise ExamGradingError(
+                "No questions were available to create the examination session.",
+                status_code=502,
+            )
+
+        created_at = now or datetime.now(timezone.utc)
+        expires_at = created_at + timedelta(minutes=validated_duration)
+        exam_id = f"exam-{uuid.uuid4().hex[:12]}"
+
+        session = ExamSession(
+            exam_id=exam_id,
+            questions=list(batch.questions),
+            duration_minutes=validated_duration,
+            created_at=created_at,
+            expires_at=expires_at,
+            mode=batch.mode,
+            is_demo=batch.is_demo,
+            source=batch.source,
+            provider=batch.provider,
+            notice=batch.notice,
+            user_scope=user_scope,
+            status="active",
+        )
+
+        public_payload = batch.to_public_dict()
+        public_payload.update(
+            {
+                "exam_id": exam_id,
+                "user_scope": user_scope,
+                "duration_minutes": validated_duration,
+                "created_at": created_at.isoformat(),
+                "expires_at": expires_at.isoformat(),
+            }
+        )
+        if batch.mode == "ai" and isinstance(upload_id, str) and upload_id.strip():
+            public_payload["upload_id"] = upload_id.strip()
+
+        return session, public_payload
+
+    def create_exam_from_batch(
+        self,
+        batch: QuestionBatchResult,
+        duration_minutes: int = 10,
+        user_scope: str = DEFAULT_USER_SCOPE,
+        upload_id: str | None = None,
+        now: datetime | None = None,
+    ) -> tuple[ExamSession, dict[str, Any]]:
+        """Persist a validated QuestionBatchResult as an active ExamSession without answer keys."""
+        session, public_payload = self.build_exam_session(
+            batch=batch,
+            duration_minutes=duration_minutes,
+            user_scope=user_scope,
+            upload_id=upload_id,
+            now=now,
+        )
+        self._store.save_session(session)
+        return session, public_payload
+
     def start_exam(
         self,
         question_count: int = DEFAULT_QUESTION_COUNT,
@@ -202,16 +286,7 @@ class ExamService:
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Create an exam session and return client-safe questions without answer keys."""
-        if (
-            isinstance(duration_minutes, bool)
-            or not isinstance(duration_minutes, int)
-            or duration_minutes < MIN_DURATION_MINUTES
-            or duration_minutes > MAX_DURATION_MINUTES
-        ):
-            raise ExamGradingError(
-                f"Exam duration must be between {MIN_DURATION_MINUTES} and {MAX_DURATION_MINUTES} minutes.",
-                status_code=400,
-            )
+        validated_duration = self.validate_duration_minutes(duration_minutes)
 
         normalized_mode = self._validate_provider_mode(provider_mode)
         normalized_request_id = self._validate_request_id(request_id)
@@ -234,44 +309,18 @@ class ExamService:
             difficulty=difficulty,
         )
 
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(minutes=duration_minutes)
-        exam_id = f"exam-{uuid.uuid4().hex[:12]}"
-
-        session = ExamSession(
-            exam_id=exam_id,
-            questions=list(batch.questions),
-            duration_minutes=duration_minutes,
-            created_at=now,
-            expires_at=expires_at,
-            mode=batch.mode,
-            is_demo=batch.is_demo,
-            source=batch.source,
-            provider=batch.provider,
-            notice=batch.notice,
+        session, public_payload = self.create_exam_from_batch(
+            batch=batch,
+            duration_minutes=validated_duration,
             user_scope=user_scope,
-            status="active",
+            upload_id=upload_id if normalized_mode == "ai" else None,
         )
-        self._store.save_session(session)
-
-        public_payload = batch.to_public_dict()
-        public_payload.update(
-            {
-                "exam_id": exam_id,
-                "user_scope": user_scope,
-                "duration_minutes": duration_minutes,
-                "created_at": now.isoformat(),
-                "expires_at": expires_at.isoformat(),
-            }
-        )
-        if normalized_mode == "ai" and upload_id is not None:
-            public_payload["upload_id"] = upload_id.strip()
 
         if normalized_request_id is not None:
             self._cache_start_payload(
                 user_scope=user_scope,
                 request_id=normalized_request_id,
-                exam_id=exam_id,
+                exam_id=session.exam_id,
                 payload=public_payload,
             )
 

@@ -12,6 +12,7 @@
 const HEALTH_ENDPOINT = "/api/health";
 const UPLOAD_ENDPOINT = "/api/upload";
 const EXAM_START_ENDPOINT = "/api/exams/start";
+const EXAM_JOBS_ENDPOINT = "/api/exams/jobs";
 const EXAM_SUBMIT_ENDPOINT = "/api/exams/submit";
 const EXAM_HISTORY_ENDPOINT = "/api/exams/history";
 const ANALYTICS_ENDPOINT = "/api/analytics";
@@ -21,6 +22,9 @@ const TOPIC_MAPPINGS_ENDPOINT = "/api/analytics/topics/mappings";
 const TOPIC_SEARCH_ENDPOINT = "/api/analytics/topics/search";
 const TOPIC_DELETE_ENDPOINT = "/api/analytics/topics";
 const ACTIVE_EXAM_STORAGE_KEY = "examforge_active_exam_v1";
+const PENDING_JOB_STORAGE_KEY = "examforge_pending_job_v1";
+const JOB_POLL_INTERVAL_MS = 2000;
+const JOB_POLL_HIDDEN_INTERVAL_MS = 4500;
 const HISTORY_PAGE_SIZE = 10;
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 const AI_MAX_INPUT_CHARS = 30000;
@@ -85,7 +89,18 @@ const AI_COUNT_OPTIONS = [
     { value: "10", label: "10 questions" },
     { value: "15", label: "15 questions" },
     { value: "20", label: "20 questions" },
+    { value: "30", label: "30 questions" },
+    { value: "40", label: "40 questions" },
 ];
+
+const pendingJobState = {
+    jobId: null,
+    timerId: null,
+    isCancelling: false,
+    durationMinutes: 10,
+    pollToken: 0,
+    consecutiveErrors: 0,
+};
 
 let selectedPdfFile = null;
 let isUploading = false;
@@ -861,6 +876,49 @@ function clearActiveExamFromStorage() {
     }
 }
 
+function savePendingJobToStorage(jobId, durationMinutes, uploadId) {
+    if (!jobId) {
+        return;
+    }
+    try {
+        sessionStorage.setItem(
+            PENDING_JOB_STORAGE_KEY,
+            JSON.stringify({
+                jobId,
+                durationMinutes,
+                uploadId: uploadId || null,
+                startedAt: Date.now(),
+            })
+        );
+    } catch {
+        // Ignore storage quota or private-mode errors safely.
+    }
+}
+
+function loadPendingJobFromStorage() {
+    try {
+        const raw = sessionStorage.getItem(PENDING_JOB_STORAGE_KEY);
+        if (!raw) {
+            return null;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.jobId !== "string" || !parsed.jobId.trim()) {
+            return null;
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+function clearPendingJobFromStorage() {
+    try {
+        sessionStorage.removeItem(PENDING_JOB_STORAGE_KEY);
+    } catch {
+        // Ignore storage restrictions gracefully.
+    }
+}
+
 function formatDateTime(isoString) {
     if (!isoString) {
         return "—";
@@ -1356,9 +1414,10 @@ async function tryRecoverActiveExamination() {
     try {
         savedRaw = sessionStorage.getItem(ACTIVE_EXAM_STORAGE_KEY);
     } catch {
-        return;
+        savedRaw = null;
     }
     if (!savedRaw) {
+        await tryRecoverPendingGenerationJob();
         return;
     }
 
@@ -1367,11 +1426,13 @@ async function tryRecoverActiveExamination() {
         saved = JSON.parse(savedRaw);
     } catch {
         clearActiveExamFromStorage();
+        await tryRecoverPendingGenerationJob();
         return;
     }
 
     if (!saved?.examId) {
         clearActiveExamFromStorage();
+        await tryRecoverPendingGenerationJob();
         return;
     }
 
@@ -1382,12 +1443,14 @@ async function tryRecoverActiveExamination() {
         );
         if (!response.ok) {
             clearActiveExamFromStorage();
+            await tryRecoverPendingGenerationJob();
             return;
         }
         const payload = await response.json();
         const questions = Array.isArray(payload?.questions) ? payload.questions : [];
         if (questions.length === 0) {
             clearActiveExamFromStorage();
+            await tryRecoverPendingGenerationJob();
             return;
         }
 
@@ -1426,6 +1489,53 @@ async function tryRecoverActiveExamination() {
         setExamStatus("warning", `Recovered active examination session (${payload.exam_id}).`);
     } catch {
         // Leave setup intact if backend is unreachable on initial load.
+    }
+}
+
+async function tryRecoverPendingGenerationJob() {
+    const savedJob = loadPendingJobFromStorage();
+    if (!savedJob) {
+        return;
+    }
+
+    const durationMinutes = Number(savedJob.durationMinutes || 10);
+    try {
+        const response = await fetch(
+            `${EXAM_JOBS_ENDPOINT}/${encodeURIComponent(savedJob.jobId)}`,
+            { headers: { Accept: "application/json" } }
+        );
+        if (!response.ok) {
+            clearPendingJobFromStorage();
+            return;
+        }
+        const job = await response.json();
+        if (job.status === "completed" && job.exam_id) {
+            clearPendingJobFromStorage();
+            await attachCompletedJobExam(job.exam_id, durationMinutes);
+            return;
+        }
+        if (job.status === "queued" || job.status === "processing") {
+            selectedExamMode = "ai";
+            syncExamModeUi();
+            setExamLoading(true, "Generating your examination with Gemini AI...", true);
+            updateJobProgressDisplay(job);
+            startJobPolling(job.job_id, durationMinutes);
+            return;
+        }
+        clearPendingJobFromStorage();
+        if (job.status === "failed") {
+            setExamStatus(
+                "error",
+                formatExamStartError(job.error_code || 500, job.error_message || "", "ai")
+            );
+        } else if (job.status === "cancelled") {
+            setExamStatus(
+                "warning",
+                job.error_message || "Previous AI examination generation was cancelled."
+            );
+        }
+    } catch {
+        // Keep pending job key untouched on temporary startup network error.
     }
 }
 
@@ -2540,7 +2650,11 @@ function syncExamModeUi() {
     }
 }
 
-function setExamLoading(active, loadingMessage = "Loading examination questions...") {
+function setExamLoading(
+    active,
+    loadingMessage = "Loading examination questions...",
+    isBackgroundJob = false
+) {
     examState.isLoading = active;
     const startBtn = document.getElementById("start-exam-btn");
     const countSelect = document.getElementById("exam-question-count");
@@ -2550,6 +2664,11 @@ function setExamLoading(active, loadingMessage = "Loading examination questions.
     const aiRadio = document.getElementById("exam-mode-ai");
     const progressEl = document.getElementById("exam-loading-progress");
     const progressTextEl = document.getElementById("exam-loading-text");
+    const jobProgressMeta = document.getElementById("exam-job-progress-meta");
+    const progressBarEl = document.getElementById("exam-job-progressbar");
+    const progressFillEl = document.getElementById("exam-job-progress-fill");
+    const jobDetailEl = document.getElementById("exam-job-detail");
+    const cancelJobBtn = document.getElementById("cancel-job-btn");
 
     if (startBtn) {
         startBtn.disabled = active;
@@ -2575,9 +2694,98 @@ function setExamLoading(active, loadingMessage = "Loading examination questions.
     if (progressTextEl) {
         progressTextEl.textContent = loadingMessage;
     }
+    if (jobProgressMeta) {
+        jobProgressMeta.hidden = !(active && isBackgroundJob);
+    }
+    if (cancelJobBtn) {
+        cancelJobBtn.hidden = !(active && isBackgroundJob);
+        if (!active) {
+            cancelJobBtn.disabled = false;
+            cancelJobBtn.textContent = "Cancel Generation";
+        }
+    }
+    if (!active) {
+        if (progressBarEl) {
+            progressBarEl.setAttribute("aria-valuenow", "0");
+        }
+        if (progressFillEl) {
+            progressFillEl.style.width = "0%";
+        }
+        if (jobDetailEl) {
+            jobDetailEl.textContent = "Preparing batches...";
+        }
+    }
     if (progressEl) {
         progressEl.hidden = !active;
     }
+}
+
+function updateJobProgressDisplay(job) {
+    if (!job) {
+        return;
+    }
+    const generated = Number(job.generated_questions ?? 0);
+    const total = Number(job.total_questions ?? 0);
+    const completedBatches = Number(job.completed_batches ?? 0);
+    const totalBatches = Number(job.total_batches ?? 0);
+    const rawPct = Number(job.progress_percent ?? 0);
+    const pct = Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : 0));
+
+    const progressTextEl = document.getElementById("exam-loading-text");
+    const progressMetaEl = document.getElementById("exam-job-progress-meta");
+    const progressBarEl = document.getElementById("exam-job-progressbar");
+    const progressFillEl = document.getElementById("exam-job-progress-fill");
+    const jobDetailEl = document.getElementById("exam-job-detail");
+    const cancelJobBtn = document.getElementById("cancel-job-btn");
+
+    if (progressTextEl) {
+        if (job.cancel_requested) {
+            progressTextEl.textContent = "Cancelling AI examination generation...";
+        } else if (job.status === "queued") {
+            progressTextEl.textContent = "Generating your examination with Gemini AI... (Queued)";
+        } else {
+            progressTextEl.textContent = `Generating your examination with Gemini AI... ${generated} of ${total} questions`;
+        }
+    }
+    if (progressMetaEl) {
+        progressMetaEl.hidden = false;
+    }
+    if (progressBarEl) {
+        progressBarEl.setAttribute("aria-valuenow", String(pct));
+    }
+    if (progressFillEl) {
+        progressFillEl.style.width = `${pct}%`;
+    }
+    if (jobDetailEl) {
+        const displayBatch = totalBatches > 0
+            ? Math.min(totalBatches, completedBatches + (job.status === "processing" ? 1 : 0))
+            : 0;
+        if (job.cancel_requested) {
+            jobDetailEl.textContent = `Cancellation requested (${completedBatches} of ${totalBatches} batch(es) completed)`;
+        } else if (job.status === "queued") {
+            jobDetailEl.textContent = `Queued (${totalBatches} sequential batch(es) scheduled)`;
+        } else {
+            jobDetailEl.textContent = `Batch ${displayBatch} of ${totalBatches} (${pct}%)`;
+        }
+    }
+    if (cancelJobBtn) {
+        cancelJobBtn.hidden = false;
+        if (job.cancel_requested || pendingJobState.isCancelling) {
+            cancelJobBtn.disabled = true;
+            cancelJobBtn.textContent = "Cancelling...";
+        }
+    }
+}
+
+function stopJobPolling() {
+    pendingJobState.pollToken += 1;
+    if (pendingJobState.timerId !== null) {
+        clearTimeout(pendingJobState.timerId);
+        pendingJobState.timerId = null;
+    }
+    pendingJobState.jobId = null;
+    pendingJobState.isCancelling = false;
+    pendingJobState.consecutiveErrors = 0;
 }
 
 function setExamSubmittingLoading(active) {
@@ -3349,11 +3557,254 @@ function formatExamStartError(statusCode, rawDetail, mode) {
     return detail || `Failed to start examination (HTTP ${statusCode}).`;
 }
 
+function activateExamFromPayload(payload, requestedMode, durationMinutes) {
+    const questions = Array.isArray(payload?.questions) ? payload.questions : [];
+    if (questions.length === 0 || !payload?.exam_id) {
+        throw new Error("Invalid examination session returned by the server.");
+    }
+
+    if (requestedMode === "ai" && payload.is_demo) {
+        throw new Error(
+            "Unexpected Demo Mode response received for an AI examination request."
+        );
+    }
+
+    pendingAiRequest = { requestId: null, signature: null };
+    clearPendingJobFromStorage();
+
+    examState.examId = payload.exam_id;
+    examState.expiresAt = payload.expires_at ?? null;
+    examState.mode = payload.mode ?? requestedMode;
+    examState.isDemo = payload.is_demo ?? (requestedMode !== "ai");
+    examState.questions = questions;
+    examState.answers.clear();
+    examState.currentIndex = 0;
+    examState.isSubmitting = false;
+    examState.isActive = true;
+    examState.isSubmitted = false;
+    examState.submissionReason = null;
+
+    const setupPanel = document.getElementById("exam-setup-panel");
+    const activePanel = document.getElementById("exam-active-panel");
+    const submittedPanel = document.getElementById("exam-submitted-panel");
+
+    if (setupPanel) {
+        setupPanel.hidden = true;
+    }
+    if (submittedPanel) {
+        submittedPanel.hidden = true;
+    }
+    if (activePanel) {
+        activePanel.hidden = false;
+    }
+
+    updateExamTypeBadges(examState.isDemo, examState.mode);
+
+    if (payload.truncated) {
+        setExamStatus("warning", `${payload.notice} ${payload.message}`);
+    } else {
+        clearExamStatus();
+    }
+
+    renderQuestionPalette();
+    renderCurrentQuestion();
+    saveActiveExamToStorage();
+    const resolvedDuration = Number(payload.duration_minutes ?? durationMinutes ?? 10);
+    startExamTimer(resolvedDuration, payload.expires_at);
+}
+
+async function attachCompletedJobExam(examId, durationMinutes) {
+    const response = await fetch(
+        `/api/exams/${encodeURIComponent(examId)}/recover`,
+        { headers: { Accept: "application/json" } }
+    );
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (!response.ok || !payload) {
+        const detail = payload?.detail || payload?.message || "Failed to load generated examination.";
+        throw new Error(detail);
+    }
+    activateExamFromPayload(payload, "ai", durationMinutes);
+}
+
+async function handleCancelExaminationJob() {
+    const jobId = pendingJobState.jobId;
+    if (!jobId || pendingJobState.isCancelling) {
+        return;
+    }
+
+    pendingJobState.isCancelling = true;
+    const cancelBtn = document.getElementById("cancel-job-btn");
+    const progressTextEl = document.getElementById("exam-loading-text");
+    if (cancelBtn) {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "Cancelling...";
+    }
+    if (progressTextEl) {
+        progressTextEl.textContent = "Cancelling AI examination generation...";
+    }
+
+    try {
+        const response = await fetch(
+            `${EXAM_JOBS_ENDPOINT}/${encodeURIComponent(jobId)}/cancel`,
+            {
+                method: "POST",
+                headers: { Accept: "application/json" },
+            }
+        );
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (response.ok && payload) {
+            updateJobProgressDisplay(payload);
+            if (payload.status === "cancelled") {
+                stopJobPolling();
+                clearPendingJobFromStorage();
+                pendingAiRequest = { requestId: null, signature: null };
+                setExamLoading(false);
+                syncExamModeUi();
+                setExamStatus("warning", "AI examination generation was cancelled.");
+            }
+        }
+    } catch {
+        // Polling loop will pick up final state or allow retry if still active.
+        pendingJobState.isCancelling = false;
+        if (cancelBtn) {
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = "Cancel Generation";
+        }
+    }
+}
+
+function startJobPolling(jobId, durationMinutes) {
+    stopJobPolling();
+    const myToken = pendingJobState.pollToken;
+    pendingJobState.jobId = jobId;
+    pendingJobState.durationMinutes = durationMinutes;
+    pendingJobState.consecutiveErrors = 0;
+
+    async function pollOnce() {
+        if (pendingJobState.pollToken !== myToken || pendingJobState.jobId !== jobId) {
+            return;
+        }
+
+        try {
+            const response = await fetch(
+                `${EXAM_JOBS_ENDPOINT}/${encodeURIComponent(jobId)}`,
+                { headers: { Accept: "application/json" } }
+            );
+            if (pendingJobState.pollToken !== myToken) {
+                return;
+            }
+
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch {
+                payload = null;
+            }
+
+            if (!response.ok) {
+                const detail = payload?.detail || payload?.message || "";
+                if (response.status === 404 || response.status === 410) {
+                    stopJobPolling();
+                    clearPendingJobFromStorage();
+                    pendingAiRequest = { requestId: null, signature: null };
+                    setExamLoading(false);
+                    syncExamModeUi();
+                    setExamStatus(
+                        "error",
+                        detail || "Examination generation job is no longer available. Please start again."
+                    );
+                    return;
+                }
+                throw new Error(detail || `Status check failed (HTTP ${response.status}).`);
+            }
+
+            pendingJobState.consecutiveErrors = 0;
+            updateJobProgressDisplay(payload);
+
+            if (payload.status === "completed" && payload.exam_id) {
+                stopJobPolling();
+                try {
+                    await attachCompletedJobExam(payload.exam_id, durationMinutes);
+                } catch (attachErr) {
+                    clearPendingJobFromStorage();
+                    setExamStatus(
+                        "error",
+                        attachErr.message || "Generated examination could not be loaded."
+                    );
+                } finally {
+                    setExamLoading(false);
+                    syncExamModeUi();
+                }
+                return;
+            }
+
+            if (payload.status === "failed") {
+                stopJobPolling();
+                clearPendingJobFromStorage();
+                pendingAiRequest = { requestId: null, signature: null };
+                setExamLoading(false);
+                syncExamModeUi();
+                setExamStatus(
+                    "error",
+                    formatExamStartError(
+                        payload.error_code || 500,
+                        payload.error_message || "",
+                        "ai"
+                    )
+                );
+                return;
+            }
+
+            if (payload.status === "cancelled") {
+                stopJobPolling();
+                clearPendingJobFromStorage();
+                pendingAiRequest = { requestId: null, signature: null };
+                setExamLoading(false);
+                syncExamModeUi();
+                setExamStatus(
+                    "warning",
+                    payload.error_message || "AI examination generation was cancelled."
+                );
+                return;
+            }
+        } catch (pollErr) {
+            pendingJobState.consecutiveErrors += 1;
+            if (pendingJobState.consecutiveErrors >= 3) {
+                stopJobPolling();
+                setExamLoading(false);
+                syncExamModeUi();
+                setExamStatus(
+                    "error",
+                    pollErr.message || "Lost connection while checking AI generation progress."
+                );
+                return;
+            }
+        }
+
+        if (pendingJobState.pollToken === myToken && pendingJobState.jobId === jobId) {
+            const nextDelay = document.hidden ? JOB_POLL_HIDDEN_INTERVAL_MS : JOB_POLL_INTERVAL_MS;
+            pendingJobState.timerId = window.setTimeout(pollOnce, nextDelay);
+        }
+    }
+
+    pendingJobState.timerId = window.setTimeout(pollOnce, JOB_POLL_INTERVAL_MS);
+}
+
 /**
- * Start an authoritative backend exam session via POST /api/exams/start.
+ * Start an authoritative backend exam session (Demo synchronous or AI background job).
  */
 async function handleStartExamination() {
-    if (examState.isLoading || examState.isSubmitting) {
+    if (examState.isLoading || examState.isSubmitting || pendingJobState.jobId) {
         return;
     }
 
@@ -3384,16 +3835,16 @@ async function handleStartExamination() {
     }
 
     stopExamTimer();
+    stopJobPolling();
     clearExamStatus();
 
     const loadingMsg = mode === "ai"
         ? "Generating your examination with Gemini AI..."
         : "Loading examination questions...";
-    setExamLoading(true, loadingMsg);
+    setExamLoading(true, loadingMsg, mode === "ai");
 
-    const requestBody = mode === "ai"
-        ? {
-            provider_mode: "ai",
+    if (mode === "ai") {
+        const jobRequestBody = {
             upload_id: uploadState.uploadId,
             question_count: requestedCount,
             duration_minutes: durationMinutes,
@@ -3401,11 +3852,88 @@ async function handleStartExamination() {
             request_id: getOrCreateAiRequestId(
                 `${uploadState.uploadId}|${requestedCount}|${durationMinutes}|${difficulty}`
             ),
-        }
-        : {
-            question_count: requestedCount,
-            duration_minutes: durationMinutes,
         };
+
+        try {
+            let response;
+            try {
+                response = await fetch(EXAM_JOBS_ENDPOINT, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        Accept: "application/json",
+                    },
+                    body: JSON.stringify(jobRequestBody),
+                });
+            } catch {
+                throw new Error(
+                    "Network error while contacting the server. Check your connection and try again."
+                );
+            }
+
+            let jobPayload = null;
+            try {
+                jobPayload = await response.json();
+            } catch {
+                jobPayload = null;
+            }
+
+            if (!response.ok) {
+                const rawDetail = jobPayload?.detail || jobPayload?.message || "";
+                throw new Error(formatExamStartError(response.status, rawDetail, "ai"));
+            }
+
+            if (!jobPayload?.job_id) {
+                throw new Error("Invalid background job response returned by the server.");
+            }
+
+            if (jobPayload.status === "completed" && jobPayload.exam_id) {
+                await attachCompletedJobExam(jobPayload.exam_id, durationMinutes);
+                setExamLoading(false);
+                syncExamModeUi();
+                return;
+            }
+            if (jobPayload.status === "failed") {
+                throw new Error(
+                    formatExamStartError(
+                        jobPayload.error_code || 500,
+                        jobPayload.error_message || "",
+                        "ai"
+                    )
+                );
+            }
+            if (jobPayload.status === "cancelled") {
+                setExamLoading(false);
+                syncExamModeUi();
+                setExamStatus("warning", "AI examination generation was cancelled.");
+                return;
+            }
+
+            savePendingJobToStorage(jobPayload.job_id, durationMinutes, uploadState.uploadId);
+            updateJobProgressDisplay(jobPayload);
+            startJobPolling(jobPayload.job_id, durationMinutes);
+            return;
+        } catch (error) {
+            clearPendingJobFromStorage();
+            examState.examId = null;
+            examState.expiresAt = null;
+            examState.questions = [];
+            examState.answers.clear();
+            examState.isActive = false;
+            setExamStatus(
+                "error",
+                error.message || "An error occurred while starting the AI examination."
+            );
+            setExamLoading(false);
+            syncExamModeUi();
+            return;
+        }
+    }
+
+    const requestBody = {
+        question_count: requestedCount,
+        duration_minutes: durationMinutes,
+    };
 
     try {
         let response;
@@ -3436,57 +3964,7 @@ async function handleStartExamination() {
             throw new Error(formatExamStartError(response.status, rawDetail, mode));
         }
 
-        const questions = Array.isArray(payload?.questions) ? payload.questions : [];
-        if (questions.length === 0 || !payload?.exam_id) {
-            throw new Error("Invalid examination session returned by the server.");
-        }
-
-        if (mode === "ai" && payload.is_demo) {
-            throw new Error(
-                "Unexpected Demo Mode response received for an AI examination request."
-            );
-        }
-
-        pendingAiRequest = { requestId: null, signature: null };
-
-        examState.examId = payload.exam_id;
-        examState.expiresAt = payload.expires_at ?? null;
-        examState.mode = payload.mode ?? mode;
-        examState.isDemo = payload.is_demo ?? (mode !== "ai");
-        examState.questions = questions;
-        examState.answers.clear();
-        examState.currentIndex = 0;
-        examState.isSubmitting = false;
-        examState.isActive = true;
-        examState.isSubmitted = false;
-        examState.submissionReason = null;
-
-        const setupPanel = document.getElementById("exam-setup-panel");
-        const activePanel = document.getElementById("exam-active-panel");
-        const submittedPanel = document.getElementById("exam-submitted-panel");
-
-        if (setupPanel) {
-            setupPanel.hidden = true;
-        }
-        if (submittedPanel) {
-            submittedPanel.hidden = true;
-        }
-        if (activePanel) {
-            activePanel.hidden = false;
-        }
-
-        updateExamTypeBadges(examState.isDemo, examState.mode);
-
-        if (payload.truncated) {
-            setExamStatus("warning", `${payload.notice} ${payload.message}`);
-        } else {
-            clearExamStatus();
-        }
-
-        renderQuestionPalette();
-        renderCurrentQuestion();
-        saveActiveExamToStorage();
-        startExamTimer(durationMinutes, payload.expires_at);
+        activateExamFromPayload(payload, mode, durationMinutes);
     } catch (error) {
         examState.examId = null;
         examState.expiresAt = null;
@@ -3507,6 +3985,7 @@ function initializeExaminationInterface() {
     const demoRadio = document.getElementById("exam-mode-demo");
     const aiRadio = document.getElementById("exam-mode-ai");
     const startBtn = document.getElementById("start-exam-btn");
+    const cancelJobBtn = document.getElementById("cancel-job-btn");
     const prevBtn = document.getElementById("prev-question-btn");
     const nextBtn = document.getElementById("next-question-btn");
     const submitBtn = document.getElementById("submit-exam-btn");
@@ -3540,6 +4019,15 @@ function initializeExaminationInterface() {
     if (startBtn) {
         startBtn.addEventListener("click", handleStartExamination);
     }
+    if (cancelJobBtn) {
+        cancelJobBtn.addEventListener("click", handleCancelExaminationJob);
+    }
+    window.addEventListener("beforeunload", () => {
+        if (pendingJobState.timerId !== null) {
+            clearTimeout(pendingJobState.timerId);
+            pendingJobState.timerId = null;
+        }
+    });
     if (prevBtn) {
         prevBtn.addEventListener("click", () => goToQuestion(examState.currentIndex - 1));
     }

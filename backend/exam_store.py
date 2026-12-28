@@ -170,27 +170,35 @@ class SQLiteExamSessionStore(ExamSessionStore):
     def __init__(self, db_manager: DatabaseManager) -> None:
         self._db = db_manager
 
+    def save_session_with_connection(
+        self,
+        conn: sqlite3.Connection,
+        session: ExamSession,
+    ) -> None:
+        """Persist or finalize an exam session using an caller-managed SQLite transaction."""
+        existing = conn.execute(
+            "SELECT status FROM exams WHERE id = ?;",
+            (session.exam_id,),
+        ).fetchone()
+
+        if existing is None:
+            self._insert_new_exam(conn, session)
+            if session.submitted and session.grading_result is not None:
+                self._finalize_exam_submission(conn, session)
+        elif session.submitted and session.grading_result is not None:
+            # Never overwrite or recalculate an already-submitted exam.
+            if existing["status"] != "submitted":
+                self._finalize_exam_submission(conn, session)
+        else:
+            conn.execute(
+                "UPDATE exams SET status = ? WHERE id = ? AND status != 'submitted';",
+                (session.status, session.exam_id),
+            )
+
     def save_session(self, session: ExamSession) -> None:
         try:
             with self._db.transaction() as conn:
-                existing = conn.execute(
-                    "SELECT status FROM exams WHERE id = ?;",
-                    (session.exam_id,),
-                ).fetchone()
-
-                if existing is None:
-                    self._insert_new_exam(conn, session)
-                    if session.submitted and session.grading_result is not None:
-                        self._finalize_exam_submission(conn, session)
-                elif session.submitted and session.grading_result is not None:
-                    # Never overwrite or recalculate an already-submitted exam.
-                    if existing["status"] != "submitted":
-                        self._finalize_exam_submission(conn, session)
-                else:
-                    conn.execute(
-                        "UPDATE exams SET status = ? WHERE id = ? AND status != 'submitted';",
-                        (session.status, session.exam_id),
-                    )
+                self.save_session_with_connection(conn, session)
         except sqlite3.Error as exc:
             raise DatabaseError(f"Failed to persist examination session: {exc}") from exc
 

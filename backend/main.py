@@ -16,13 +16,14 @@ import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.ai_question_service import AIQuestionService
 from backend.analytics import AnalyticsService
+from backend.batch_question_service import BatchQuestionService
 from backend.database import DEFAULT_DB_PATH, DatabaseError, DatabaseManager
 from backend.document_models import DocumentProcessingError
 from backend.document_processor import (
@@ -31,6 +32,12 @@ from backend.document_processor import (
 )
 from backend.exam_store import SQLiteExamSessionStore
 from backend.grading_engine import ExamGradingError, ExamService
+from backend.job_manager import (
+    ExamJobManager,
+    OPTIMIZED_AI_JOB_BATCH_SIZE,
+    OPTIMIZED_AI_PARALLEL_BATCHES,
+)
+from backend.job_store import JobStoreError, SQLiteJobStore
 from backend.pdf_processor import PDFProcessingError
 from backend.question_engine import (
     DEFAULT_QUESTION_COUNT,
@@ -59,6 +66,19 @@ class ExamStartRequest(BaseModel):
     provider_mode: str = Field(default="demo")
     upload_id: str | None = Field(default=None)
     difficulty: str | None = Field(default="mixed")
+    request_id: str | None = Field(default=None)
+
+
+class ExamJobCreateRequest(BaseModel):
+    """Request payload for queuing a background batched AI examination job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str
+    question_count: int = Field(default=DEFAULT_QUESTION_COUNT)
+    duration_minutes: int = Field(default=10)
+    difficulty: str | None = Field(default="mixed")
+    batch_size: int | None = Field(default=None)
     request_id: str | None = Field(default=None)
 
 
@@ -104,6 +124,8 @@ def create_app(
     ai_question_service: AIQuestionService | None = None,
     upload_store: InMemoryUploadStore | None = None,
     topic_store: TopicOrganisationStore | None = None,
+    batch_question_service: BatchQuestionService | None = None,
+    job_manager: ExamJobManager | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_db_path = Path(db_path).resolve() if db_path is not None else DEFAULT_DB_PATH
@@ -119,20 +141,6 @@ def create_app(
     db_manager = DatabaseManager(db_path=resolved_db_path)
     db_manager.initialize()
 
-    @asynccontextmanager
-    async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
-        db_manager.initialize()
-        yield
-
-    application = FastAPI(
-        title="ExamForge AI",
-        description="Backend API and web server for ExamForge AI.",
-        version="0.7.0",
-        lifespan=lifespan,
-    )
-
-    register_static_assets(application)
-
     demo_question_engine = QuestionEngine()
     resolved_upload_store = upload_store or InMemoryUploadStore()
     resolved_ai_service = ai_question_service or AIQuestionService()
@@ -143,16 +151,54 @@ def create_app(
         ai_question_service=resolved_ai_service,
         upload_store=resolved_upload_store,
     )
+    job_store = SQLiteJobStore(db_manager=db_manager)
+    resolved_batch_service = batch_question_service or BatchQuestionService(
+        ai_service=resolved_ai_service,
+        default_batch_size=OPTIMIZED_AI_JOB_BATCH_SIZE,
+        max_parallel_batches=OPTIMIZED_AI_PARALLEL_BATCHES,
+    )
+    resolved_job_manager = job_manager or ExamJobManager(
+        job_store=job_store,
+        exam_service=exam_service,
+        ai_question_service=resolved_ai_service,
+        upload_store=resolved_upload_store,
+        batch_question_service=resolved_batch_service,
+    )
+    resolved_job_manager.reconcile_on_startup()
     analytics_service = AnalyticsService(
         db_manager=db_manager,
         topic_store=resolved_topic_store,
     )
+
+    @asynccontextmanager
+    async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
+        db_manager.initialize()
+        resolved_job_manager.reconcile_on_startup()
+        try:
+            yield
+        finally:
+            resolved_job_manager.shutdown(wait=False)
+            provider = getattr(resolved_ai_service, "_provider", None)
+            if provider is not None and hasattr(provider, "close"):
+                provider.close()
+
+    application = FastAPI(
+        title="ExamForge AI",
+        description="Backend API and web server for ExamForge AI.",
+        version="0.8.3",
+        lifespan=lifespan,
+    )
+
+    register_static_assets(application)
 
     application.state.db_manager = db_manager
     application.state.upload_store = resolved_upload_store
     application.state.topic_store = resolved_topic_store
     application.state.ai_question_service = resolved_ai_service
     application.state.exam_service = exam_service
+    application.state.job_store = job_store
+    application.state.batch_question_service = resolved_batch_service
+    application.state.job_manager = resolved_job_manager
     application.state.analytics_service = analytics_service
 
     @application.get("/api/health", tags=["Health"])
@@ -225,6 +271,65 @@ def create_app(
                 detail=exc.message,
             ) from exc
         except (UploadStoreError, QuestionEngineError, ExamGradingError) as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+
+    @application.post("/api/exams/jobs", status_code=202, tags=["Exams"])
+    def create_ai_exam_job(payload: ExamJobCreateRequest) -> dict[str, Any]:
+        """Queue a background batched AI examination generation job."""
+        try:
+            return resolved_job_manager.submit_ai_exam_job(
+                upload_id=payload.upload_id,
+                question_count=payload.question_count,
+                duration_minutes=payload.duration_minutes,
+                difficulty=payload.difficulty,
+                batch_size=payload.batch_size,
+                request_id=payload.request_id,
+            )
+        except DatabaseError as exc:
+            logger.error("Database error in POST /api/exams/jobs: %s", exc.message)
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+        except (UploadStoreError, QuestionEngineError, ExamGradingError, JobStoreError) as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+
+    @application.get("/api/exams/jobs/{job_id}", tags=["Exams"])
+    def get_ai_exam_job_status(job_id: str, response: Response) -> dict[str, Any]:
+        """Retrieve client-safe progress for a background AI examination generation job."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return resolved_job_manager.get_job_status(job_id=job_id)
+        except DatabaseError as exc:
+            logger.error("Database error in GET /api/exams/jobs/%s: %s", job_id, exc.message)
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+        except JobStoreError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+
+    @application.post("/api/exams/jobs/{job_id}/cancel", tags=["Exams"])
+    def cancel_ai_exam_job(job_id: str) -> dict[str, Any]:
+        """Cancel a queued or processing background AI examination generation job."""
+        try:
+            return resolved_job_manager.cancel_job(job_id=job_id)
+        except DatabaseError as exc:
+            logger.error("Database error in POST /api/exams/jobs/%s/cancel: %s", job_id, exc.message)
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.message,
+            ) from exc
+        except JobStoreError as exc:
             raise HTTPException(
                 status_code=exc.status_code,
                 detail=exc.message,

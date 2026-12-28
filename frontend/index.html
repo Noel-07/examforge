@@ -347,9 +347,30 @@
                             </div>
                         </div>
 
-                        <div class="upload-progress" id="exam-loading-progress" hidden role="status" aria-live="polite">
-                            <span class="spinner" aria-hidden="true"></span>
-                            <span id="exam-loading-text">Loading examination questions...</span>
+                        <div class="upload-progress exam-job-progress" id="exam-loading-progress" hidden role="status" aria-live="polite">
+                            <div class="exam-loading-row">
+                                <div class="exam-loading-message-wrap">
+                                    <span class="spinner" aria-hidden="true"></span>
+                                    <span id="exam-loading-text">Loading examination questions...</span>
+                                </div>
+                                <button type="button" class="btn btn-secondary btn-sm" id="cancel-job-btn" hidden>
+                                    Cancel Generation
+                                </button>
+                            </div>
+                            <div class="job-progress-meta" id="exam-job-progress-meta" hidden>
+                                <div
+                                    class="job-progress-bar-track"
+                                    id="exam-job-progressbar"
+                                    role="progressbar"
+                                    aria-label="Examination generation progress"
+                                    aria-valuemin="0"
+                                    aria-valuemax="100"
+                                    aria-valuenow="0"
+                                >
+                                    <div class="job-progress-bar-fill" id="exam-job-progress-fill" style="width: 0%;"></div>
+                                </div>
+                                <span class="job-progress-detail" id="exam-job-detail">Preparing batches...</span>
+                            </div>
                         </div>
 
                         <div class="upload-status" id="exam-status" hidden role="status" aria-live="polite"></div>

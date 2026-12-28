@@ -182,6 +182,11 @@ def _row_to_job(row: sqlite3.Row) -> ExamJobRecord:
 
 
 def _row_to_batch(row: sqlite3.Row) -> ExamJobBatchRecord:
+    keys = row.keys()
+    if "has_questions_payload" in keys:
+        has_payload = bool(row["has_questions_payload"])
+    else:
+        has_payload = row["questions_json"] is not None
     return ExamJobBatchRecord(
         id=int(row["id"]),
         job_id=row["job_id"],
@@ -194,7 +199,7 @@ def _row_to_batch(row: sqlite3.Row) -> ExamJobBatchRecord:
         error_message=row["error_message"],
         started_at=row["started_at"],
         completed_at=row["completed_at"],
-        has_questions_payload=row["questions_json"] is not None,
+        has_questions_payload=has_payload,
     )
 
 
@@ -476,6 +481,24 @@ class SQLiteJobStore:
         except sqlite3.Error as exc:
             raise DatabaseError(f"Failed to retrieve examination job: {exc}") from exc
 
+    def get_job_by_request_id(
+        self,
+        request_id: str,
+        user_scope: str = DEFAULT_USER_SCOPE,
+    ) -> ExamJobRecord | None:
+        """Fetch an exam generation job matching `(user_scope, request_id)`."""
+        if not isinstance(request_id, str) or not request_id.strip():
+            return None
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM exam_generation_jobs WHERE user_scope = ? AND request_id = ?;",
+                    (user_scope, request_id.strip()),
+                ).fetchone()
+                return _row_to_job(row) if row is not None else None
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Failed to lookup examination job by request_id: {exc}") from exc
+
     def get_job_batches(self, job_id: str) -> list[ExamJobBatchRecord]:
         """Return ordered batch metadata for a job without exposing question payloads."""
         if not isinstance(job_id, str) or not job_id.strip():
@@ -485,8 +508,9 @@ class SQLiteJobStore:
                 rows = conn.execute(
                     """
                     SELECT id, job_id, batch_index, target_count, generated_count,
-                           attempt_count, status, questions_json, error_code,
-                           error_message, started_at, completed_at
+                           attempt_count, status,
+                           CASE WHEN questions_json IS NOT NULL THEN 1 ELSE 0 END AS has_questions_payload,
+                           error_code, error_message, started_at, completed_at
                     FROM exam_generation_batches
                     WHERE job_id = ?
                     ORDER BY batch_index ASC;
@@ -764,6 +788,72 @@ class SQLiteJobStore:
                 collected.append(validate_question(item))
         return collected
 
+    def complete_job_with_connection(
+        self,
+        conn: sqlite3.Connection,
+        job_id: str,
+        exam_id: str,
+        now: datetime | None = None,
+    ) -> ExamJobRecord:
+        """Complete a processing job on an active SQLite transaction and clear batch JSON."""
+        if not isinstance(exam_id, str) or not exam_id.strip():
+            raise JobStoreError("A valid exam_id is required to complete a job.", status_code=400)
+
+        now_iso = (now or datetime.now(timezone.utc)).isoformat()
+        clean_exam_id = exam_id.strip()
+
+        job_row = self._fetch_job_row(conn, job_id)
+        if bool(job_row["cancel_requested"]):
+            raise JobStoreError(
+                "Cannot complete job because cancellation was requested.",
+                status_code=409,
+            )
+        self._assert_job_transition(job_row["status"], "completed")
+
+        incomplete_batch = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM exam_generation_batches
+            WHERE job_id = ? AND status != 'completed';
+            """,
+            (job_id,),
+        ).fetchone()
+        if incomplete_batch and int(incomplete_batch["cnt"]) > 0:
+            raise JobStoreError(
+                "Cannot complete job before all batches have completed.",
+                status_code=409,
+            )
+
+        exam_row = conn.execute(
+            "SELECT id FROM exams WHERE id = ?;",
+            (clean_exam_id,),
+        ).fetchone()
+        if exam_row is None:
+            raise JobStoreError(
+                f"Referenced exam '{clean_exam_id}' does not exist.",
+                status_code=400,
+            )
+
+        conn.execute(
+            """
+            UPDATE exam_generation_jobs
+            SET status = 'completed',
+                exam_id = ?,
+                error_code = NULL,
+                error_message = NULL,
+                updated_at = ?,
+                completed_at = ?
+            WHERE id = ? AND status = 'processing' AND cancel_requested = 0;
+            """,
+            (clean_exam_id, now_iso, now_iso, job_id),
+        )
+        # Scrub transient batch question JSON now that exam_questions is authoritative.
+        conn.execute(
+            "UPDATE exam_generation_batches SET questions_json = NULL WHERE job_id = ?;",
+            (job_id,),
+        )
+        logger.info("Completed job %s (exam_id=%s).", job_id, clean_exam_id)
+        return _row_to_job(self._fetch_job_row(conn, job_id))
+
     def complete_job(
         self,
         job_id: str,
@@ -771,60 +861,14 @@ class SQLiteJobStore:
         now: datetime | None = None,
     ) -> ExamJobRecord:
         """Finalize a processing job with an assembled exam_id and purge transient batch JSON."""
-        if not isinstance(exam_id, str) or not exam_id.strip():
-            raise JobStoreError("A valid exam_id is required to complete a job.", status_code=400)
-
-        now_iso = (now or datetime.now(timezone.utc)).isoformat()
-        clean_exam_id = exam_id.strip()
-
         try:
             with self._db.transaction() as conn:
-                job_row = self._fetch_job_row(conn, job_id)
-                self._assert_job_transition(job_row["status"], "completed")
-
-                incomplete_batch = conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM exam_generation_batches
-                    WHERE job_id = ? AND status != 'completed';
-                    """,
-                    (job_id,),
-                ).fetchone()
-                if incomplete_batch and int(incomplete_batch["cnt"]) > 0:
-                    raise JobStoreError(
-                        "Cannot complete job before all batches have completed.",
-                        status_code=409,
-                    )
-
-                exam_row = conn.execute(
-                    "SELECT id FROM exams WHERE id = ?;",
-                    (clean_exam_id,),
-                ).fetchone()
-                if exam_row is None:
-                    raise JobStoreError(
-                        f"Referenced exam '{clean_exam_id}' does not exist.",
-                        status_code=400,
-                    )
-
-                conn.execute(
-                    """
-                    UPDATE exam_generation_jobs
-                    SET status = 'completed',
-                        exam_id = ?,
-                        error_code = NULL,
-                        error_message = NULL,
-                        updated_at = ?,
-                        completed_at = ?
-                    WHERE id = ? AND status = 'processing';
-                    """,
-                    (clean_exam_id, now_iso, now_iso, job_id),
+                return self.complete_job_with_connection(
+                    conn=conn,
+                    job_id=job_id,
+                    exam_id=exam_id,
+                    now=now,
                 )
-                # Scrub transient batch question JSON now that exam_questions is authoritative.
-                conn.execute(
-                    "UPDATE exam_generation_batches SET questions_json = NULL WHERE job_id = ?;",
-                    (job_id,),
-                )
-                logger.info("Completed job %s (exam_id=%s).", job_id, clean_exam_id)
-                return _row_to_job(self._fetch_job_row(conn, job_id))
         except sqlite3.Error as exc:
             raise DatabaseError(f"Failed to complete job: {exc}") from exc
 

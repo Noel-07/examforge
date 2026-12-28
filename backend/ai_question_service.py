@@ -6,9 +6,11 @@ strict size/sufficiency validation, prompt-injection boundary preservation,
 and zero fallback to demo questions.
 """
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import logging
 import re
+from threading import Lock
 
 from backend.document_models import StudyMaterial
 from backend.gemini_provider import (
@@ -92,6 +94,8 @@ class AIQuestionService:
         self.max_input_chars = max_input_chars
         self.min_input_chars = min_input_chars
         self.min_input_words = min_input_words
+        self._prep_cache_lock = Lock()
+        self._prep_cache: OrderedDict[tuple[str, int, str], PreparedPDFText] = OrderedDict()
 
     @property
     def effective_max_input_chars(self) -> int:
@@ -210,10 +214,38 @@ class AIQuestionService:
             )
             raise QuestionEngineError(detail, status_code=400)
 
-        return self._prepare_text(
+        cache_key = (
+            material.material_id,
+            material.character_count,
+            material.extraction_timestamp,
+        )
+        # Only use cache when limits match defaults/current service bounds.
+        if (
+            self.max_input_chars == DEFAULT_MAX_INPUT_CHARS
+            and self.min_input_chars == DEFAULT_MIN_INPUT_CHARS
+            and self.min_input_words == DEFAULT_MIN_INPUT_WORDS
+        ):
+            with self._prep_cache_lock:
+                cached = self._prep_cache.get(cache_key)
+                if cached is not None:
+                    self._prep_cache.move_to_end(cache_key)
+                    return cached
+
+        prepared = self._prepare_text(
             material.extracted_text,
             source_label=material.file_type.upper(),
         )
+        if (
+            self.max_input_chars == DEFAULT_MAX_INPUT_CHARS
+            and self.min_input_chars == DEFAULT_MIN_INPUT_CHARS
+            and self.min_input_words == DEFAULT_MIN_INPUT_WORDS
+        ):
+            with self._prep_cache_lock:
+                self._prep_cache[cache_key] = prepared
+                self._prep_cache.move_to_end(cache_key)
+                while len(self._prep_cache) > 32:
+                    self._prep_cache.popitem(last=False)
+        return prepared
 
     def _get_provider(self) -> QuestionProvider:
         if self._provider is None:
